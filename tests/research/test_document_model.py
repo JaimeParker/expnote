@@ -383,7 +383,7 @@ def _method_store():
             store.create_doc(
                 f"DOC-000{number}",
                 round_id="20260101_alpha",
-                doc_kind="report",
+                doc_kind="document",
                 slug=slug,
                 title=slug.title(),
                 file_key=f"20260101_alpha/{slug}.md",

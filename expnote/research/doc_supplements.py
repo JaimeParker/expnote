@@ -32,6 +32,7 @@ import contextlib
 import re
 
 from expnote.research import doc_ids
+from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS
 from expnote.research.errors import ResearchError
 
 TABLE = "doc_supplements"
@@ -69,6 +70,14 @@ def _has_table(conn):
         ).fetchone()
         is not None
     )
+
+
+def shown_kind(doc, owned) -> str:
+    """What a document is called where its kind is listed: `main` or `supplement`
+    for a methodology document (`owned`: `owned_ids`), else its stored kind."""
+    if doc["doc_kind"] not in DISCUSSION_DOC_KINDS:
+        return doc["doc_kind"]
+    return "supplement" if doc["doc_id"] in owned else "main"
 
 
 def _slot_label(slot_no):
@@ -226,7 +235,8 @@ def inherit(store, doc_id, previous, current):
 
 
 def owned_ids(store):
-    """Every document created as a supplement (owned=True in some bind)."""
+    """Every document created as a supplement (owned=True in some bind). A document
+    pinned from elsewhere (owned=False) stays a main document."""
     conn = _conn(store)
     if not _has_table(conn):
         return set()
@@ -447,7 +457,9 @@ def bind(store, parent_id, parent_version, items):
 def attach_to_rows(store, docs):
     """Attach both directions for a topic in one query, without loading bodies."""
     current = {}
+    owned_docs = owned_ids(store)
     for doc in docs:
+        doc["role"] = shown_kind(doc, owned_docs)
         doc["supplements"] = []
         doc["supplementParents"] = []
         current[doc["doc_id"], doc["current_version_seq"]] = doc

@@ -268,7 +268,9 @@ def test_revision_command_returns_text(world):
 def test_template_list_and_show(world):
     catalog = cli_data("template", "list")
     kinds = {t["id"] for t in catalog["templates"]}
-    assert {"plan", "exec", "ev", "appendix", "res", "analysis"} == kinds
+    assert kinds == {
+        "plan", "exec", "ev", "appendix", "res", "analysis", "methodology",
+    }  # fmt: skip
     shown = cli_data("template", "show", "plan")["template"]
     assert shown["id"] == "plan"
     assert shown["files"]["project"]["text"]

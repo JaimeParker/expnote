@@ -44,6 +44,7 @@ DEFAULT_FOLDERS = {
     "res": "results",
     "analysis": "analyses",
 }
+DOC_MARKERS = ("<!-- template-doc:start -->", "<!-- template-doc:end -->")
 BUILTIN_TEMPLATES = {
     "plan": """---
 schema: 3
@@ -195,23 +196,141 @@ title: "{{title}}"
 results: []
 created: "{{date}}"
 ---
-# Analysis: {{title}}
+<!-- template-doc:start -->
+> **How to write this page** (removed when the page is created). It reads like a
+> robotics journal paper: the reader gets the answer first, then the terms, then
+> the evidence.
+>
+> - **1. Introduction**: the background, the problem, and the conclusion in two or
+>   three sentences, in words that need no definition.
+> - **2. Preliminary**: every name, symbol and equation the page uses, defined
+>   before its first use. A block equation carries a number, `$$ ... \\tag{1} $$`,
+>   and the text cites it as "Eq. (1)".
+> - **3. Main Conclusion**: one opening paragraph states the main conclusions.
+>   Each subsection then takes one of them: its conclusion first, then the
+>   evidence, then the limits. Prefer a schematic, and figures drawn from the
+>   measured data; a caption says what is drawn and what it shows.
+> - **4. Discussion and Future Work**: what this may change for existing methods,
+>   and the questions still open.
+> - **5. Appendix**: derivations and details the argument does not need.
+> - **6. Changes**: what each version changed. Rewrite a passage that a comment
+>   questions; do not append an answer to it.
+<!-- template-doc:end -->
+# {{title}}
 
-## Question this analysis answers
+## 1. Introduction
 
-## Results compared
+**Results compared**
 
 | Result | Plan | Verdict/status |
 |---|---|---|
 {{results_table}}
 
-## Synthesis
+## 2. Preliminary
 
-## Consequences for methodology
+### 2.1 Names and symbols
+
+| Name or symbol | Meaning |
+|---|---|
+|  |  |
+
+### 2.2 Equations
+
+## 3. Main Conclusion
+
+## 4. Discussion and Future Work
+
+### 4.1 Consequences for existing methods
 
 Link relevant DSN/RUL/QST/Blueprint items with [[...]].
 
-## Open questions
+### 4.2 Open questions
+
+## 5. Appendix
+
+## 6. Changes
+""",
+    "methodology": """<!-- template-doc:start -->
+> **How to write a methodology document** (left out of the document). It studies or
+> checks one idea and reads like a robotics journal paper: the answer first, then
+> the terms, the idea, and the evidence. This outline is the default; a document
+> that does something else (a design record, the state of a method) may have
+> another one.
+>
+> - **Title**: the idea or the question, without a number.
+> - **Author block**: the status is one sentence; how the text was checked goes to
+>   the appendix.
+> - **1. Introduction**: the problem with what is done now; the idea in one or two
+>   sentences, with a link to where the user raised it; the questions to answer
+>   (Q1, Q2, ..., usually four at most); and the conclusion in two or three
+>   sentences: the idea holds, holds in part, does not hold, or the evidence does
+>   not decide.
+> - **2. Preliminary**: every name, symbol and equation the text uses, defined
+>   before its first use. Start from the standard equations of the field and derive
+>   the later ones from them. A block equation carries a number,
+>   `$$ ... \\tag{1} $$`, and the text cites it as "Eq. (1)". Coin no names, and do
+>   not give a standard symbol another meaning.
+> - **3. The Idea**: what exactly is proposed, as equations or steps, with a
+>   schematic; what it changes in the existing method and what it keeps; what it
+>   assumes; and what would count for it and against it.
+> - **4. Main Conclusion**: one opening paragraph answers whether the idea holds.
+>   Each subsection then answers one question: its conclusion first, then the
+>   evidence, then the limits. Say whether the evidence is a paper, a derivation, a
+>   real training run or a toy experiment, and mark your own inference. A toy
+>   experiment shows what was observed; it does not refute an idea. Prefer figures
+>   drawn from real data.
+> - **5. Discussion and Future Work**: which decisions in force this may change; what
+>   the user has to decide, each with its options, their cost and your
+>   recommendation, in the order in which one depends on another; what is still
+>   unknown, and the smallest experiment that would show it.
+> - **6. Appendix**: long derivations, tables of papers and numbers, sources, how the
+>   text was checked. A long one becomes a supplement instead.
+> - **7. Changes**: one entry per version. Rewrite a passage that a comment
+>   questions; do not append an answer to it or head a section with it.
+>
+> Sections 1 to 5 together: about 20,000 characters at most. Move the rest to the
+> appendix or to a supplement.
+<!-- template-doc:end -->
+# {{title}}
+
+> - Model: {{model}}
+> - Dispatcher: {{dispatcher}}
+> - Date: {{date}}
+> - Status: draft
+
+## 1. Introduction
+
+## 2. Preliminary
+
+### 2.1 Names and symbols
+
+| Name or symbol | Meaning |
+|---|---|
+|  |  |
+
+### 2.2 Equations
+
+## 3. The Idea
+
+### 3.1 What is proposed
+
+### 3.2 What differs from existing methods
+
+### 3.3 Assumptions and criteria
+
+## 4. Main Conclusion
+
+## 5. Discussion and Future Work
+
+### 5.1 Consequences for the current method
+
+### 5.2 For the user to decide
+
+### 5.3 Still unknown, and how to test it
+
+## 6. Appendix
+
+## 7. Changes
 """,
 }
 
@@ -251,6 +370,29 @@ def check_name(stem: str) -> str:
     return stem.strip()
 
 
+def _doc_markers(profile) -> tuple[str, ...]:
+    """The lines around a template's writing notes: the profile's, else the
+    default pair (the built-in templates carry it)."""
+    given = tuple(_section(profile, "templates").get("doc_markers") or ())
+    return given if len(given) == 2 else DOC_MARKERS
+
+
+def template_notes(context, kind: str) -> str:
+    """The writing notes of the template a new page of `kind` is made from.
+    They are left out of the page, so the command that creates it gives them."""
+    from expnote.research.templates import active_text
+
+    text = normalize_text(active_text(context, kind))
+    for start, end in dict.fromkeys((_doc_markers(context.profile), DOC_MARKERS)):
+        if start in text and end in text:
+            block = text[text.index(start) + len(start) : text.index(end)]
+            return "\n".join(
+                line.removeprefix(">").removeprefix(" ")
+                for line in block.strip("\n").split("\n")
+            )
+    return ""
+
+
 def _strip_doc_block(text: str, markers: tuple[str, ...]) -> str:
     if len(markers) != 2 or markers[0] not in text or markers[1] not in text:
         return text
@@ -281,10 +423,13 @@ def render_template_text(
     profile, kind: str, template: str, subs: dict[str, str]
 ) -> tuple[str, list[str]]:
     """Render saved templates and unsaved drafts with the same rules."""
-    markers = tuple(_section(profile, "templates").get("doc_markers") or ())
     text = normalize_text(template)
-    text = _strip_doc_block(text, tuple(markers))
+    for markers in dict.fromkeys((_doc_markers(profile), DOC_MARKERS)):
+        text = _strip_doc_block(text, markers)
     text = _strip_marker_lines(text, profile.forbidden_markers)
+    if kind == "methodology":  # a document of a topic has an author block instead
+        text = PLACEHOLDER_RE.sub(lambda m: subs.get(m.group(1), m.group(0)), text)
+        return text.strip("\n") + "\n", sorted(set(PLACEHOLDER_RE.findall(text)))
     try:
         front, body = split_frontmatter(text)
     except FrontmatterError as error:

@@ -358,10 +358,19 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
 .appearance-actions .ghost { margin-right: auto; }
 .appearance-warning { color: var(--red); margin: .5rem 0; overflow-wrap: anywhere; }
 .template-project { margin-bottom: .6rem; overflow-wrap: anywhere; }
+.writing-rules { margin: .6rem 0; padding: 0; list-style: none; border-block: 1px solid var(--rule); }
+.writing-rule { display: flex; flex-wrap: wrap; align-items: start; gap: .4rem .8rem; padding: .55rem 0; }
+.writing-rule + .writing-rule { border-top: 1px solid var(--rule); }
+.writing-rule-text { flex: 1 1 16rem; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.writing-rule-text > span { display: block; }
+.writing-rule > textarea { flex: 1 1 100%; }
+.writing-rule-actions { display: flex; gap: .4rem; margin-left: auto; }
+.writing-rule-new { display: grid; gap: .45rem; justify-items: end; }
+.writing-rule-new > textarea { width: 100%; }
 .template-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .65rem; }
 .template-field { display: grid; gap: .3rem; min-width: 0; align-content: start; }
 .template-field label { font-size: var(--font-secondary); font-weight: 600; }
-.template-field :is(select, textarea) {
+.template-field :is(select, textarea), :is(.writing-rule, .writing-rule-new) > textarea {
   width: 100%; min-width: 0; padding: .42rem .55rem; font: inherit; color: var(--ink);
   background: var(--ground); border: 1px solid var(--rule); border-radius: var(--r-sm);
 }
@@ -711,6 +720,7 @@ a:hover .lane-label { text-decoration: underline; }
 .plan-rows > .plan-row:first-child { border-top: 0; }
 .plan-rows > .plan-row[hidden] { display: none; }
 .plan-rows-foot { margin: 6px 0 0; }
+.lanes-panel > .plan-rows-foot { margin: 0; padding: 0 14px 12px; }
 .plan-row.head { color: var(--muted); font-size: var(--font-small); font-weight: 600; padding: 2px 0 6px; border-top: 0; border-bottom: 1px solid var(--rule); }
 .plan-row .n { text-align: right; }
 .plan-name { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 12px; align-items: baseline; }
@@ -1562,23 +1572,24 @@ a.hit-title:hover { color: var(--accent); }
 .reader-resize-handle:focus { outline: none; }
 .reader-resize-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .doc-reader.is-resizing, .doc-reader.is-resizing * { cursor: col-resize; user-select: none; }
-/* Plan: the context rail joins the reader grid (appended by extraPanels), and
-   the reader is resizable (PlanDocPage.readerResize). From 1100px the rail and
-   the annotation panel stack in the right column, after one handle track, and
-   both stick. A grid row does not bound sticky travel, so each gets its own
-   slice of the viewport: the rail at most 55dvh, the panel stuck below that.
-   The panel also leaves the 56px page padding under the reader, so the reader
-   end cannot push it up into the rail. Below 1800px there is no side outline:
+/* Plan: the reader is resizable (PlanDocPage.readerResize) and its right column
+   (.plan-side, from extraPanels) holds the context rail over the annotation
+   panel. From 1100px that column sticks as one, as tall as the viewport allows,
+   and its two rows share the height: each grows evenly up to its content, so
+   what one does not need goes to the other, and each scrolls inside. The
+   negative margin lets the column stay in place over the page padding (56px)
+   when the reader ends. Below 1100px it is no box: the rail comes before the
+   document, the annotations after it. Below 1800px there is no side outline:
    the fold inside main is the contents. From 1800px it takes a track and a
    handle of its own. These rules come after the shared resizable ones, so the
    plan wins their equal-specificity ties. */
 @media (min-width: 1100px) {
-  .plan-page .doc-reader.is-resizable { column-gap: 0; row-gap: 1.5rem; grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); grid-template-rows: auto 1fr; }
-  .plan-page .doc-reader.is-resizable > .discussion-main { grid-column: 1; grid-row: 1 / span 2; }
-  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 2; grid-row: 1 / span 2; }
-  .plan-page .doc-reader.is-resizable > .rail { grid-column: 3; grid-row: 1; max-height: 55dvh; overflow-y: auto; }
+  .plan-page .doc-reader.is-resizable { column-gap: 0; row-gap: 1.5rem; grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); }
+  .plan-page .doc-reader.is-resizable > .discussion-main { grid-column: 1; grid-row: 1; }
+  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 2; grid-row: 1; }
+  .plan-page .doc-reader.is-resizable > .plan-side { grid-column: 3; grid-row: 1; position: sticky; top: calc(var(--bar-h) + 16px); height: calc(100dvh - var(--bar-h) - 32px); margin-block-end: -40px; display: grid; align-content: start; gap: 1rem; grid-auto-rows: minmax(0, max-content); }
+  .plan-side > .rail, .plan-side > .annotation-panel { position: static; float: none; width: auto; min-height: 0; max-height: none; overflow-x: hidden; overflow-y: auto; }
   .plan-page .rail-body { min-height: 10rem; }
-  .plan-page .doc-reader.is-resizable > .annotation-panel { grid-column: 3; grid-row: 2; top: calc(var(--bar-h) + 32px + 55dvh); max-height: calc(45dvh - var(--bar-h) - 88px); }
 }
 @media (min-width: 1100px) and (max-width: 1799.98px) {
   .plan-page .doc-reader.is-resizable > .outline-side, .plan-page .doc-reader.is-resizable > .doc-outline-toggle, .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-outline { display: none; }
@@ -1586,27 +1597,24 @@ a.hit-title:hover { color: var(--accent); }
 }
 @media (min-width: 1800px) {
   .plan-page .doc-reader.is-resizable { grid-template-columns: var(--reader-outline-w, 210px) 12px minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); }
-  .plan-page .doc-reader.is-resizable > .outline-side { grid-column: 1; grid-row: 1 / span 2; }
-  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-outline { grid-column: 2; grid-row: 1 / span 2; }
+  .plan-page .doc-reader.is-resizable > .outline-side { grid-column: 1; grid-row: 1; }
+  .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-outline { grid-column: 2; grid-row: 1; }
   .plan-page .doc-reader.is-resizable > .discussion-main { grid-column: 3; }
   .plan-page .doc-reader.is-resizable > .reader-resize-handle.is-annotations { grid-column: 4; }
-  .plan-page .doc-reader.is-resizable > .rail, .plan-page .doc-reader.is-resizable > .annotation-panel { grid-column: 5; }
-  /* The toggle keeps its own row above the columns; the handles span the rows
-     below it. Without headings there is no toggle, and no empty row for it. */
-  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) { grid-template-rows: auto auto 1fr; }
+  .plan-page .doc-reader.is-resizable > .plan-side { grid-column: 5; }
+  /* The toggle keeps its own row above the columns. Without headings there is
+     no toggle, and no empty row for it. */
   .plan-page .doc-reader.is-resizable > .doc-outline-toggle { grid-row: 1; }
-  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .outline-side, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .reader-resize-handle, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .discussion-main { grid-row: 2 / span 2; }
-  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .rail { grid-row: 2; }
-  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .annotation-panel { grid-row: 3; }
+  .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .outline-side, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .reader-resize-handle, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .discussion-main, .plan-page .doc-reader.is-resizable:has(> .doc-outline-toggle) > .plan-side { grid-row: 2; }
   /* Outline hidden, or no headings: no outline track (the shared rules hide its handle). */
   .plan-page .doc-reader.is-resizable.is-outline-hidden, .plan-page .doc-reader.is-resizable.is-no-outline { grid-template-columns: minmax(var(--reader-main-min, 420px), 1fr) 12px var(--reader-annotations-w, 480px); }
   .plan-page .doc-reader.is-resizable.is-outline-hidden > .discussion-main, .plan-page .doc-reader.is-resizable.is-no-outline > .discussion-main { grid-column: 1; }
   .plan-page .doc-reader.is-resizable.is-outline-hidden > .reader-resize-handle.is-annotations, .plan-page .doc-reader.is-resizable.is-no-outline > .reader-resize-handle.is-annotations { grid-column: 2; }
-  .plan-page .doc-reader.is-resizable.is-outline-hidden > .rail, .plan-page .doc-reader.is-resizable.is-no-outline > .rail { grid-column: 3; }
-  .plan-page .doc-reader.is-resizable.is-outline-hidden > .annotation-panel, .plan-page .doc-reader.is-resizable.is-no-outline > .annotation-panel { grid-column: 3; }
+  .plan-page .doc-reader.is-resizable.is-outline-hidden > .plan-side, .plan-page .doc-reader.is-resizable.is-no-outline > .plan-side { grid-column: 3; }
 }
 @media (max-width: 1099.98px) {
-  .plan-page .doc-reader > .rail { order: -1; }
+  .plan-side { display: contents; }
+  .plan-side > .rail { order: -1; }
 }
 .annotation-queue { padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--ground); display: grid; gap: 8px; }
 .annotation-queue.has-drafts { border-color: var(--accent); background: var(--tint); }
@@ -1618,7 +1626,12 @@ a.hit-title:hover { color: var(--accent); }
 .annotation-filters button { justify-content: center; padding: 4px 6px; font-size: var(--font-small); }
 .annotation-list { display: grid; gap: 8px; }
 .annotation-earlier { margin-top: 16px; }
-.annotation-earlier > h3 { margin: 0 0 8px; font-size: .92rem; }
+.annotation-earlier > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding-block: 4px; cursor: pointer; color: var(--muted); }
+.annotation-earlier > summary::before { content: counter(fold, disclosure-closed); }
+.annotation-earlier[open] > summary::before { content: counter(fold, disclosure-open); }
+.annotation-earlier > summary > h3 { margin: 0; font-size: .92rem; color: var(--ink); }
+.annotation-earlier[open] > summary { margin-bottom: 8px; }
+.annotation-earlier-unread[hidden] { display: none; }
 .annotation-earlier-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 6px; }
 .annotation-earlier-quote { margin: 0 0 6px; padding-inline-start: 8px; border-inline-start: 2px solid var(--rule); }
 /* What an amendment did to the annotated passage: "X → Y", or "passage removed". */
@@ -2326,7 +2339,6 @@ html.diagram-dialog-open { overflow: hidden; }
   display: inline-block; padding: 2px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--ground);
   color: var(--ink); font: .78rem var(--font-mono); font-variant-numeric: tabular-nums;
 }
-.topic-page .discuss-round-doc-item[data-kind="summary"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); color: var(--accent); }
 .topic-page .discuss-round-doc-item:hover { border-color: var(--accent); text-decoration: none; }
 
 /* Documents: the title, and under it who wrote it, cut to one line (the whole line on hover). */
@@ -2412,6 +2424,8 @@ html.diagram-dialog-open { overflow: hidden; }
 .annotation-thread > summary::before { content: counter(fold, disclosure-closed); }
 .annotation-thread[open] > summary::before { content: counter(fold, disclosure-open); }
 .annotation-ask-thread .annotation-thread[open] .annotation-thread-preview { display: none; }
+/* An ask card's folded row is its message: it reads at the size of any other card's. */
+.annotation-ask-thread .annotation-thread > summary { font-size: inherit; }
 .annotation-thread-id { flex: 0 0 auto; color: var(--ink); font-weight: 600; }
 .annotation-thread-preview {
   flex: 1 1 12rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2727,6 +2741,8 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .annotation-more-group-title { font-weight: 600; line-height: 1.3; }
 .annotation-more-group-hint { margin: 0; overflow-wrap: anywhere; }
 .annotation-more-group select { max-width: 100%; }
+.annotation-rule-form { width: 100%; }
+.annotation-rule-form[hidden], .annotation-rule-open[hidden] { display: none; }
 .annotation-card .annotation-draft-routing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .annotation-card .annotation-draft-routing .annotation-more-group-title { flex-basis: 100%; }
 .annotation-recall-confirm {
@@ -3199,3 +3215,4 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
 .avatar-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
 .avatar-setting > .avatar-setting-name { min-width: 8rem; }
 .avatar-setting input[type="file"] { max-width: 100%; font-size: var(--font-small); }
+.discuss-promote label { display: flex; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }

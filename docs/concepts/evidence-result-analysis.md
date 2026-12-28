@@ -79,7 +79,7 @@ numbering follows the project's document counter.
 ```console
 $ expnote new analysis --title "Clip vs trust region so far" \
     --results RES-PLAN-001 --project ppo --json
-{"command": "new analysis", "ok": true, "data": {"applied": false, "created": [{"path": "@docs/Analysis--Clip vs trust region so far.md", …}], "dryRun": true, "leftoverPlaceholders": [], "results": ["RES-PLAN-001"], "title": "Clip vs trust region so far"}, …}
+{"command": "new analysis", "ok": true, "data": {"applied": false, "created": [{"path": "@docs/Analysis--Clip vs trust region so far.md", …}], "dryRun": true, "leftoverPlaceholders": [], "results": ["RES-PLAN-001"], "title": "Clip vs trust region so far", "writing": {"template": "**How to write this page** …", "rules": []}}, …}
 ```
 
 Adding `--apply` on the fresh sample writes the same Analysis as

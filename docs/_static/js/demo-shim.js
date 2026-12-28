@@ -342,7 +342,7 @@
       var hay = doc.text.toLowerCase();
       if (!terms.length || !terms.every(function (t) { return hay.indexOf(t) >= 0; })) return;
       hits.push({
-        type: "report-section",
+        type: "document-section",
         excerpt: excerptAround(doc.text, terms),
         path: doc.fileKey || fileKeys[doc.docId] || "",
         docId: doc.docId, versionSeq: doc.versionSeq, sectionPath: [],

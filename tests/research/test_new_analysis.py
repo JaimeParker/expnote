@@ -185,6 +185,14 @@ def test_new_analysis_dry_run_writes_nothing(world):
         "--json",
     )
     assert result.exit_code == 4
+    # The notes on how to write the page are given, not put in the page.
+    data = json.loads(result.stdout)["data"]
+    notes = data["writing"]["template"]
+    assert notes.startswith("**How to write this page**")
+    assert "\\tag{1}" in notes and "\n> " not in notes
+    assert data["writing"]["rules"] == []
+    assert "template-doc" not in result.stdout
+    assert "How to write" not in json.dumps(data["changes"])
     assert sorted(p for p in world[1].rglob("*") if p.is_file()) == before
     assert not any(
         event["payload"]["command"] == "new analysis"

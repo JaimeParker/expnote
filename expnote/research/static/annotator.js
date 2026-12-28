@@ -909,6 +909,7 @@ export function resolveAnnotatorAdapter(data, adapter=null, write=null) {
     domIdFor: ann => (adapter?.domIdFor ? adapter.domIdFor(ann) : ann.id),
     hrefFor: adapter?.hrefFor || null,
     hrefForVersion: adapter?.hrefForVersion || null,
+    addRule: adapter?.addRule || null,
     annPath: (ann, action) => adapter?.annPath ? adapter.annPath(ann, action)
       : `annotations/${ann.id}${action ? `/${action}` : ''}`,
     createPath: adapter?.createPath ?? `docs/${data?.doc_id}/annotations`,
@@ -1490,6 +1491,41 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
       try { onMounted?.(); } catch { /* headless */ }
     });
   };
+  // A comment that holds for every document becomes a writing rule of the project:
+  // the user words it, and agents get it before they write (Settings → Templates).
+  function ruleGroup(ann) {
+    const text = h('textarea', {class:'annotation-rule-text', rows:'4'});
+    bind(text, 'aria-label', () => t('ann.rule.aria'));
+    const fail = h('p', {class:'annotation-error small', role:'alert', hidden:true});
+    const form = h('div', {class:'annotation-reply-box annotation-rule-form', hidden:true}, text, fail);
+    const show = open => { setHidden(form, !open); setHidden(openBtn, open); };
+    const openBtn = bindText(h('button', {type:'button', class:'btn small ghost annotation-rule-open', onclick: () => {
+      text.value = ann.body || '';
+      show(true);
+      try { text.focus?.({preventScroll:true}); } catch { /* headless */ }
+    }}), 'ann.rule.open');
+    let busy = false;
+    form.append(h('div', {class:'actions'},
+      bindText(h('button', {type:'button', class:'btn small', onclick: () => show(false)}), 'ann.decide.cancel'),
+      bindText(h('button', {type:'button', class:'btn primary small annotation-rule-save', onclick: async () => {
+        if (busy || !text.value.trim()) return;
+        busy = true;
+        setHidden(fail, true);
+        try {
+          await A.addRule(ann, text.value.trim());
+          show(false);
+          onToast?.(t('ann.rule.toast'));
+        } catch (e) {
+          fail.textContent = formatError(e)?.message || e?.message || String(e);
+          setHidden(fail, false);
+        } finally { busy = false; }
+      }}), 'ann.rule.save')));
+    setHidden(form, true);
+    return h('div', {class:'annotation-more-group', 'data-group':'rule'},
+      bindText(h('span', {class:'annotation-more-group-title'}), 'ann.rule.group'),
+      bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.rule.hint'),
+      openBtn, form);
+  }
   // Edit and Delete of the user's own message, in place. A refusal (the
   // thread was answered or handed over meanwhile) is said on the card.
   function inlineOwn(ann, bodyOf) {
@@ -1782,7 +1818,8 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
 
   // Unresolved annotations of earlier versions (Overview and Runs documents):
   // the same cards and thread controls in their own group, never located or
-  // highlighted in the current text, and outside the filters.
+  // highlighted in the current text, and outside the filters. The group is
+  // folded like the older replies of a thread: the current text comes first.
   const earlier = data.earlierOpen || [];
   const listWrap = h('div', {class:'annotation-list'});
   const earlierWrap = h('div', {class:'annotation-list'});
@@ -2136,6 +2173,7 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
             bindText(h('p', {class:'annotation-more-group-hint muted small'}), 'ann.more.conclusionHint'),
             decideBtn));
         }
+        if (A.addRule && ann.author_type !== 'agent') actions.append(ruleGroup(ann));
         actions.append(h('div', {class: 'annotation-more-links'}));
       }
       // Delivery evidence slot (annotation-activity.js): outside the
@@ -2305,9 +2343,21 @@ export function annotate(root, data, write, reload, readonly=false, panelHost=nu
   panel.append(listWrap);
   renderMath(listWrap);
   if (earlier.length) {
-    panel.append(h('section', {class:'annotation-earlier'},
-      bindText(h('h3', null), 'ann.earlier.heading', {count: earlier.length}),
-      earlierWrap));
+    // The lights of these cards are hidden with them: the row says how many replies are unread.
+    const unreadChip = h('span', {class:'chip warn annotation-earlier-unread'});
+    const countUnread = () => earlier.reduce((n, a) => n + (a.unreadCount > 0 ? a.unreadCount : 0), 0);
+    bind(unreadChip, 'text', () => t('ann.thread.unread', {count: countUnread()}));
+    setHidden(unreadChip, !countUnread());
+    const group = h('details', {class:'annotation-earlier', id:'annotation-earlier'},
+      h('summary', null,
+        bindText(h('h3', null), 'ann.earlier.heading', {count: earlier.length}),
+        unreadChip),
+      earlierWrap);
+    group.addEventListener('toggle', () => {
+      unreadChip.textContent = t('ann.thread.unread', {count: countUnread()});
+      setHidden(unreadChip, group.open === true || !countUnread());
+    });
+    panel.append(group);
     renderMath(earlierWrap);
   }
 

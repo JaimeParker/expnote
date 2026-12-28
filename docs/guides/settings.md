@@ -87,7 +87,10 @@ choosing *Inherit*. The same resolution applies on the command line:
 `expnote project doc-caps show`.
 
 *Project > Templates* says whether new documents of a kind use the project's
-template or the all-projects template.
+template or the all-projects template. The kinds are the project pages (plan to
+analysis) and the main documents of a methodology topic. The same page holds the project's **writing
+rules**: how its documents should be written, in your words. The list starts
+empty; agents get it before they write or revise.
 
 ## Read-only settings
 

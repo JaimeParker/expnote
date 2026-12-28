@@ -463,14 +463,6 @@ def round_payload(store, context, round_id):
         a["doc_id"] in ids and (a["visibility"] == "draft" or review_pending(a))
         for a in store.rows("annotations")
     )
-    row["latest_summary_version"] = next(
-        (
-            doc["current_version_seq"]
-            for doc in row["docs"]
-            if doc["doc_kind"] == "summary"
-        ),
-        None,
-    )
     topic = store.get("discussion_topics", round_id)
     items = serialize_annotations(
         store,
@@ -723,11 +715,6 @@ def round_summary_payload(store, context, round_id):
     topic = store.get("discussion_topics", round_id)
     if topic is None:
         return round_payload(store, context, round_id)
-    docs = [d for d in store.rows("discussion_docs") if d["topic_id"] == round_id]
-    latest_summary_version = next(
-        (d["current_version_seq"] for d in docs if d["doc_kind"] == "summary"),
-        None,
-    )
     items = serialize_annotations(
         store,
         [a for a in store.rows("annotations") if a["topic_id"] == round_id],
@@ -762,7 +749,6 @@ def round_summary_payload(store, context, round_id):
         **topic,
         "round_id": topic["topic_id"],
         "open_round": open_round,
-        "latest_summary_version": latest_summary_version,
         "draft_count": sum(
             a["visibility"] == "draft"
             or (a["id"] not in archive.ids and review_pending(a))
@@ -3583,7 +3569,14 @@ def _make_mutate(service):
                 topic, round_text = ident
                 if not str(round_text).isdigit():
                     raise _bad_value("round must be a number")
-                plan = discussions.promote_plan(context, store, topic, int(round_text))
+                docs = body.get("docs")
+                if docs is not None and not (
+                    isinstance(docs, list) and all(isinstance(d, str) for d in docs)
+                ):
+                    raise _bad_value("docs must list document ids")
+                plan = discussions.promote_plan(
+                    context, store, topic, int(round_text), docs
+                )
                 return discussions.apply_promote(context, store, plan, actor="gui")
             if action == "attribute":
                 ann = store.get("annotations", ident)
@@ -4874,5 +4867,82 @@ def documents_router(service):
                 return _ok(
                     "document diff", doc.diff_payload(store, from_seq, to, sha)
                 )
+
+    return router
+
+
+def writing_rules_router(service):
+    """The user's writing rules of a project (`writing_rules`): only this page
+    writes them. Every answer is the whole list."""
+    from expnote.research import writing_rules
+    from expnote.research.web_routes import _bad_value, _guarded, _json_body, _ok
+
+    router = APIRouter(prefix="/api/research/projects/{project_id}/writing-rules")
+
+    @router.get("")
+    @_guarded("writing rules")
+    def list_rules(project_id: str):
+        with _preview_store(project_id) as store:
+            return _ok("writing rules", {"rules": writing_rules.rows(store)})
+
+    async def change(request, project_id, verb, act):
+        name = f"writing rule {verb}"
+        try:
+            service.authorize_write(request)
+            body = await _json_body(request)
+
+            def run(store, _context):
+                act(store, body)
+                return {"rules": writing_rules.rows(store)}
+
+            result = _write(project_id, True, run, actor="gui", audit=name)
+            service.invalidate(project_id)
+            return _ok(name, result.data, warnings=result.warnings)
+        except ResearchError as error:
+            return _fail(name, error)
+
+    def words(body):
+        text = (_text_field(body, "text", required=True) or "").strip()
+        if not text:
+            raise _bad_value("a writing rule needs text")
+        return text
+
+    def version(body):
+        value = body.get("version")
+        if type(value) is not int:
+            raise _bad_value("version must be the rule's version")
+        return value
+
+    def number(value):
+        if not value.isdecimal() or len(value) > 18:
+            raise _bad_value("no such writing rule")
+        return int(value)
+
+    @router.post("")
+    async def add_rule(project_id: str, request: Request):
+        """`annotation`: the one the rule was made from; its address is kept."""
+
+        def act(store, body):
+            text, source = words(body), _text_field(body, "annotation")
+            if source:
+                row = store.get("annotations", source)
+                source = discussions.annotation_address_fields(row)["address"] or source
+            writing_rules.add(store, text, source or "")
+
+        return await change(request, project_id, "add", act)
+
+    @router.post("/{rule_id}")
+    async def edit_rule(project_id: str, rule_id: str, request: Request):
+        return await change(
+            request, project_id, "edit",
+            lambda s, b: writing_rules.edit(s, number(rule_id), version(b), words(b)),
+        )
+
+    @router.post("/{rule_id}/remove")
+    async def remove_rule(project_id: str, rule_id: str, request: Request):
+        return await change(
+            request, project_id, "remove",
+            lambda s, b: writing_rules.remove(s, number(rule_id), version(b)),
+        )
 
     return router

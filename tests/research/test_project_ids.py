@@ -805,5 +805,5 @@ def test_the_store_of_the_previous_schema_is_migrated_without_new_ids(old):
     assert [r["doc_id"] for r in _rows("discussion_docs")] == ids
     assert path.with_name(path.name + ".v27.bak").is_file()
     assert _rows("doc_id_aliases") == []
-    assert annotation_store.SCHEMA_VERSION == 30
+    assert annotation_store.SCHEMA_VERSION == 31
     assert _ids()["data"]["planHash"] == dry["data"]["planHash"]

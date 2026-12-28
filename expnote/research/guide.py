@@ -24,9 +24,11 @@ RESEARCH_GUIDE = {
         "Methodology / Discussion → Decision → Plan → Exec → Evidence → Result.",
         "Full adopted methodology guide: `expnote guide methodology --json` "
             "(post-adoption: methodology inbox/read, no discuss ack / round.basis).",
-        "Topic → Round (terminal | documents) → Document; a documents round has "
-        "exactly one summary (revise it with doc publish --from: a new version); "
-        "a terminal round has none.",
+        "Topic → Round (terminal | documents) → main document → its supplements. "
+        "A round has any number of main documents: what the user reads. Revise one "
+        "as a new version; never add a second document that answers the comments on "
+        "the first. What supports it (a literature reading, a check, a derivation) "
+        "is its supplement.",
         "Documents loop (adopted): methodology inbox/read --json → methodology "
         "doc new|publish --from <scratch file> --apply → methodology respond "
         "<file> --apply; reading never acknowledges (no ack/round.basis; see "
@@ -225,7 +227,10 @@ RESEARCH_GUIDE = {
         ),
         _step(
             "expnote methodology inbox --json",
-            "methodology inbox: pending discussion items for the agent",
+            "methodology inbox: pending discussion items for the agent, and "
+            "`writingRules`, the user's rules for every document you write or "
+            "revise. Only the user adds one: when a comment holds for documents "
+            "in general, say in your reply that it can become a rule",
         ),
         _step(
             "expnote methodology doc show <DOC-ID|NOTE-UID|path> "
@@ -389,10 +394,10 @@ RESEARCH_GUIDE = {
                 "expnote discuss read --json", "Read pending feedback and save cursor."
             ),
             _step(
-                "expnote discuss doc new --topic <T> --kind report --slug <S> "
+                "expnote discuss doc new --topic <T> --slug <S> "
                 "--title <TITLE> --from <FILE> --agent <MODEL> --apply",
-                "A new document from a scratch file with an author block; the text "
-                "is stored in annotations.sqlite (doc_texts), and no Markdown "
+                "A new main document from a scratch file with an author block; the "
+                "text is stored in annotations.sqlite (doc_texts), and no Markdown "
                 "document file is created on disk.",
             ),
             _step(
@@ -476,9 +481,9 @@ RESEARCH_GUIDE = {
                 "Subject lanes with dated steps; roadmap apply <file> edits it.",
             ),
             _step(
-                "expnote discuss summary scaffold --write <NN_summary.md>",
-                "Paper-style outline with the round's reports under Materials; "
-                "summary check reports missing or out-of-order sections.",
+                "expnote discuss doc template",
+                "How to write a main document: its outline, the notes on each "
+                "section and the user's writing rules.",
             ),
         ],
         "first time (set up a plain local research folder)": [
@@ -736,7 +741,9 @@ RESEARCH_GUIDE = {
                 "[--plan <PLAN_ID>] --apply",
                 "only when the user wants one: a synthesis of confirmed results, "
                 "also of several plans (repeat --results); --plan makes it belong "
-                "to one plan, whose page then lists it",
+                "to one plan, whose page then lists it. Read `writing` in the answer "
+                "before you write: the template's notes and the user's writing "
+                "rules (every `new` command gives them)",
                 available=True,
             ),
             _step(

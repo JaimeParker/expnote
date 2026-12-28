@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from old_schema import as_v30
 from test_discussion_v3 import P, imported, topic_root, web
 from test_discussions import command, respond_fixture
 
@@ -59,6 +60,7 @@ def test_v11_store_migrates_keeping_decisions(tmp_path):
     imported(tmp_path)
     dq = _decide(tmp_path, link="11 §1")
     path = store_path("mockid")
+    as_v30(path)
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE glossary_terms")
         conn.execute("DROP TABLE glossary_cursors")

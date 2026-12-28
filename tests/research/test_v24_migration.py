@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 
 import pytest
+from old_schema import as_v30
 from writekit import registered_vault
 
 from expnote.research import annotation_store as st
@@ -90,6 +91,7 @@ def v23(tmp_path):
     path = store_path(PID)
     with closing(sqlite3.connect(path)) as conn:
         expected = {"counts": _counts(conn), "schema": _schema(conn)}
+    as_v30(path)
     _downgrade_to_v23(path)
     st.drain_migration_notices()
     return path, made["doc_id"], expected
@@ -169,7 +171,7 @@ def test_a_second_open_is_a_no_op(v23):
     with AnnotationStore.open(PID) as store:
         assert not store.migrated
         assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION)
-    assert not path.with_name(f"{path.name}.v30.bak").exists()
+    assert not path.with_name(f"{path.name}.v31.bak").exists()
     assert path.stat().st_size == len(first)
     st.drain_migration_notices()
 

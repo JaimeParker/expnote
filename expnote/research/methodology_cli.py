@@ -56,6 +56,7 @@ from expnote.research import (
     doc_inbox,
     methodology_export,
     methodology_plan_cli,
+    writing_rules,
 )
 from expnote.research import annotation_address as aa
 from expnote.research import methodology_blueprint as blueprint
@@ -3417,12 +3418,46 @@ def _doc_input(path, option="--from"):
     return raw
 
 
+@doc_app.command("template")
+def doc_template(project: ProjectOption = None, as_json: JsonOption = False):
+    """How to write a main document: the outline to start from (fill in its
+    `{{...}}`), the notes on each section, and the user's writing rules. The user
+    edits the template in Settings → Templates. It is a default: publishing does not
+    check a document against it."""
+    from expnote.research import newnote, templates, writing_rules
+    from expnote.research.cliutil import writing_lines
+
+    def action():
+        context = open_project(project)
+        text, _ = newnote.render_template_text(
+            context.profile,
+            "methodology",
+            templates.active_text(context, "methodology"),
+            {"date": datetime.now().astimezone().date().isoformat()},
+        )
+        writing, warnings = writing_rules.handout(context, "methodology")
+        return CommandResult(
+            {"markdown": text, "writing": writing},
+            warnings,
+            {"project": context.entry.id},
+        )
+
+    run_command(
+        "discuss doc template",
+        as_json,
+        action,
+        lambda data: "\n".join(
+            [*writing_lines(data["writing"]), "", data["markdown"].rstrip("\n")]
+        ),
+    )
+
+
 @doc_app.command("new")
 def doc_new(
     source: str = typer.Option(
         ..., "--from", help="The text: a UTF-8 Markdown file anywhere (or - for stdin)."
     ),
-    kind: str = typer.Option(..., "--kind", help="summary, report or note."),
+    kind: str | None = typer.Option(None, "--kind", hidden=True),  # retired
     slug: str = typer.Option(
         ..., "--slug", help="Safe slug: letters, digits, _ and -."
     ),
@@ -3446,7 +3481,7 @@ def doc_new(
     supplement: ManyOption = typer.Option(  # noqa: B008
         None,
         "--supplement",
-        help="A supplement report: a UTF-8 Markdown file published as "
+        help="A supplement: a UTF-8 Markdown file published as "
         "<parent>/S<nn> in the next slot (S01=FILE names the slot). "
         "Repeatable; only declared files are read.",
     ),
@@ -3462,8 +3497,9 @@ def doc_new(
     apply: ApplyOption = False,
     agent: AgentOption = None,
 ):
-    """A new document of the topic from --from: the next free number, path
-    reports/NN_slug.md (report) or NN_slug.md. Stores the document text in
+    """A new main document of the topic from --from: the next free number, path
+    NN_slug.md. What supports it (a literature reading, a check, a derivation)
+    is published with it as a --supplement. Stores the document text in
     annotations.sqlite (doc_texts) and creates no Markdown file for the
     document on disk. The author block is required. With --for-batch it delivers that
     batch's instruction (a new document, or `any`), which closes it."""
@@ -3484,7 +3520,6 @@ def doc_new(
                 store,
                 context,
                 selected,
-                kind=kind,
                 slug=slug,
                 title=title,
                 raw=raw,
@@ -3497,13 +3532,21 @@ def doc_new(
                 store,
                 context,
                 selected,
-                kind=kind,
                 slug=slug,
                 title=title,
                 raw=raw,
                 round_no=round_no,
                 note=note,
             )
+        if kind is not None:
+            data["_warnings"] = [
+                *data.get("_warnings", []),
+                {
+                    "code": "DOC_KIND_RETIRED",
+                    "message": f"--kind {kind} is ignored: a topic holds main "
+                    "documents and their supplements; this is a main document",
+                },
+            ]
         if for_batch is not None:
             data["delivered"] = ms.deliver_batch(
                 store,
@@ -3543,7 +3586,7 @@ def doc_publish(
     supplement: ManyOption = typer.Option(  # noqa: B008
         None,
         "--supplement",
-        help="A supplement report file: S01=FILE revises that owned slot, a "
+        help="A supplement file: S01=FILE revises that owned slot, a "
         "plain FILE appends a new slot. Repeatable. Without supplements the "
         "previous version's supplements and pinned versions are inherited.",
     ),
@@ -3804,7 +3847,7 @@ def doc_supplement_add(
     supplement: ManyOption = typer.Option(  # noqa: B008
         None,
         "--supplement",
-        help="A supplement report file, published as <parent>/S<nn> in the "
+        help="A supplement file, published as <parent>/S<nn> in the "
         "next slot. Repeatable.",
     ),
     supplements_manifest: ManyOption = typer.Option(  # noqa: B008
@@ -3880,18 +3923,19 @@ def doc_supplement_move(
 ):
     """Make a published report a supplement of another document of its topic.
 
-    The report is bound to the next slot of the parent's current version and its
-    id changes from `DOC-nnnn` to `<parent>/S<nn>` (stored as `<parent>-S<nn>`),
-    as if it had been published with `--supplement`. Its versions, annotations
-    and attachments stay, every stored reference follows, and the old id keeps
-    leading to it. Text that names the old id is listed, not changed.
+    The report is bound to the next slot of the parent's current version (one that
+    the parent already cites keeps its slot) and its id changes from `DOC-nnnn`
+    to `<parent>/S<nn>` (stored as `<parent>-S<nn>`), as if it had been published
+    with `--supplement`. Its versions, annotations and attachments stay, every
+    stored reference follows, and the old id keeps leading to it. Text that names
+    the old id is listed, not changed.
 
     The dry run (exit 4) prints the new id, the rows that change, the old ids
     that still work, the counter, the mentions and a planHash. --apply needs
     that hash; it changes the store in one transaction, writes a backup beside
     it first and prints how to put that back. Refused for a document that
-    already is or has a supplement, or that is not a report of the parent's
-    topic."""
+    already belongs to another as a supplement or has supplements, or that is
+    not a document of the parent's topic."""
     from expnote.research.doc_supplement_move import render, run_move
 
     run_command(
@@ -5087,6 +5131,7 @@ def inbox_data(store, since=0, full=False, project=None, product=None):
     )
     return {
         **({"_warnings": notices} if notices else {}),
+        "writingRules": writing_rules.texts(store),
         "asks": asks,
         "batches": batches,
         "reviewInProgress": in_review,
@@ -5204,6 +5249,9 @@ def _inbox_text(data, project=None):
     reply command, as in every other printed command."""
     flag = "" if not project else f" --project {project}"
     lines = []
+    if rules := data.get("writingRules"):
+        lines.append("the user's writing rules (for every document you write):")
+        lines.extend(f"  - {_one_line(rule)}" for rule in rules)
     asks = data.get("asks") or []
     if asks:
         lines.append("asks:")

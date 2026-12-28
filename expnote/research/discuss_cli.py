@@ -11,8 +11,11 @@ from pathlib import Path
 
 import typer
 
-from expnote.path_guard import PathGuardError, resolve_within
-from expnote.research import agent_products, annotation_export, discussions
+from expnote.research import (
+    agent_products,
+    annotation_export,
+    discussions,
+)
 from expnote.research import annotation_address as aa
 from expnote.research.annotation_store import AnnotationStore, atomic_two_store
 from expnote.research.attachments import FileBytes
@@ -54,9 +57,6 @@ roadmap_app = typer.Typer(
     "(no `show` child); edit it with `roadmap apply <file>`.",
     invoke_without_command=True,
 )
-summary_app = typer.Typer(
-    help="The round's summary: scaffold, check, template (required sections)."
-)
 diagram_app = typer.Typer(help="Store, list and export algorithm flow diagrams.")
 glossary_app = typer.Typer(
     help="Terms agreed with the user (agents propose them in respond): list."
@@ -66,7 +66,6 @@ discuss_app.add_typer(topic_app, name="topic")
 discuss_app.add_typer(decision_app, name="decision")
 discuss_app.add_typer(ruling_app, name="ruling")
 discuss_app.add_typer(roadmap_app, name="roadmap")
-discuss_app.add_typer(summary_app, name="summary")
 discuss_app.add_typer(diagram_app, name="diagram")
 discuss_app.add_typer(glossary_app, name="glossary")
 main_app = typer.Typer(
@@ -1121,7 +1120,7 @@ def publish_summary(
         help="Write changes; default is dry-run, exit code 4 when changes are pending.",
     ),
 ):
-    """Publish the single iterative summary; cite feedback with [[ANN-xxxx]].
+    """Publish the topic's document `summary`; cite feedback with [[ANN-xxxx]].
     Revising it needs --amend or --new-version."""
     run_command(
         "discuss publish-summary",
@@ -2385,17 +2384,18 @@ def light_publish(
     force_unread: bool = typer.Option(
         False, help="Publish although feedback on it is unread."
     ),
-    as_note: bool = typer.Option(
-        False, help="Publish as a note document (not a summary or report)."
-    ),
+    as_note: bool = typer.Option(False, hidden=True),  # retired: one kind
     append: str | None = typer.Option(
         None,
         "--append",
         help="Add this file's text at the end of the tracked document as a new "
-        "version (correction note; not for summaries).",
+        "version (a correction note on a supplement; a main document is revised).",
     ),
-    allow_summary_append: bool = typer.Option(
-        False, help="Allow --append on a summary (normally refused)."
+    allow_append: bool = typer.Option(
+        False,
+        "--allow-append",
+        "--allow-summary-append",
+        help="Allow --append on a main document (normally refused).",
     ),
     amend: bool = amend_option(),
     new_version: bool = new_version_option(),
@@ -2427,9 +2427,8 @@ def light_publish(
                 allow_no_author_block,
                 force_unread,
                 note,
-                as_note,
                 append,
-                allow_summary_append,
+                allow_append,
                 mode=version_mode(amend, new_version),
                 command="expnote methodology doc publish {doc} --from <file>",
             ),
@@ -3069,207 +3068,6 @@ def roadmap_apply_cmd(
     )
 
 
-@summary_app.command("scaffold")
-def summary_scaffold(
-    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
-    round_no: int | None = typer.Option(None, "--round", help="Default: open round."),
-    title: str | None = typer.Option(None, help="Document title."),
-    model: str | None = typer.Option(None, help="Author block: model."),
-    dispatcher: str | None = typer.Option(None, help="Author block: dispatcher."),
-    write: str | None = typer.Option(
-        None, help="Create this file (inside the topic folder) with the scaffold."
-    ),
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-):
-    """The round summary's outline: required sections; reports under Materials."""
-    from expnote.research import discuss_records as records
-
-    def action(s, c):
-        selected = discussions.infer_topic(s, c, topic)
-        data = records.summary_scaffold(
-            s,
-            c,
-            selected,
-            round_no=round_no,
-            title=title,
-            model=model,
-            dispatcher=dispatcher,
-        )
-        if write:
-            try:
-                target = resolve_within(
-                    discussions.safe_topic_root(c, s, selected), write
-                )
-            except PathGuardError as error:
-                raise ResearchError(
-                    "USAGE_BAD_PATH",
-                    f"--write must name a file inside the topic folder: {error}",
-                    exit_code=2,
-                    remediation="pass a path relative to the topic folder, "
-                    "without symbolic links",
-                ) from None
-            if target.exists() or target.is_symlink():
-                raise ResearchError(
-                    "CONFLICT",
-                    f"{target} exists; the scaffold never overwrites",
-                    exit_code=5,
-                )
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(target, flags, 0o644)
-                with os.fdopen(fd, "w", encoding="utf-8") as out:
-                    out.write(data["markdown"])
-            except FileExistsError:
-                raise ResearchError(
-                    "CONFLICT",
-                    f"{target} exists; the scaffold never overwrites",
-                    exit_code=5,
-                ) from None
-            except OSError as error:
-                raise ResearchError(
-                    "STORAGE_PATH",
-                    f"cannot write {target}: {error.strerror or error}",
-                    exit_code=5,
-                ) from None
-            data["written"] = str(target)
-        return data
-
-    run_command(
-        "discuss summary scaffold",
-        as_json,
-        lambda: _read(project, action),
-        render=None if write else _text("markdown"),
-    )
-
-
-@summary_app.command("check")
-def summary_check(
-    path: str | None = typer.Argument(
-        None, help="Summary file; default: the summary of the open or last round."
-    ),
-    topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-):
-    """Report missing, out-of-order and not-top-level required sections."""
-    from expnote.research import discuss_records as records
-    from expnote.research.storage_paths import file_path
-
-    def action(s, c):
-        required = records.required_sections(c)
-        absolute = bool(path) and Path(path).is_absolute()
-        selected = (
-            None
-            if absolute
-            else discussions.infer_topic(s, c, topic, [path] if path else ())
-        )
-        tracked = None
-        if path:
-            target = (
-                Path(path)
-                if absolute
-                else discussions.resolve_doc_path(c, s, selected, path)
-            )
-            tracked = next(
-                (
-                    d
-                    for d in s.rows("discussion_docs")
-                    if file_path(c.resolved, d["file_key"]).resolve()
-                    == target.resolve()
-                ),
-                None,
-            )
-        if tracked is not None:
-            # A tracked document's text is the stored one, not its file.
-            text = discussions.doc_text(s, tracked["current_sha256"], c.entry.id)
-            name = path
-        elif path:
-            if not target.is_file():
-                raise ResearchError(
-                    "ADDRESS_NOT_FOUND",
-                    f"summary file missing: {target}",
-                    exit_code=3,
-                    remediation="paths are relative to the topic folder",
-                )
-            text = target.read_text(encoding="utf-8-sig")
-            name = path
-        else:
-            docs = sorted(
-                (
-                    d
-                    for d in s.rows("discussion_docs")
-                    if d["topic_id"] == selected and d["doc_kind"] == "summary"
-                ),
-                key=lambda d: (d["round_no"] or 0, discussions.seq_key(d)),
-            )
-            if not docs:
-                raise ResearchError(
-                    "ADDRESS_NOT_FOUND", "no summary published yet", exit_code=3
-                )
-            name = docs[-1]["file_key"]
-            text = discussions.doc_text(s, docs[-1]["current_sha256"], c.entry.id)
-        result = records.check_summary(text, required)
-        result["path"] = name
-        return result
-
-    def run():
-        result = _read(project, action)
-        result.warnings.extend(records_warnings(result.data))
-        if not result.data["ok"]:
-            result.exit_code = 1
-        return result
-
-    def records_warnings(data):
-        from expnote.research import discuss_records as records
-
-        return records.summary_warnings(data, data["path"])
-
-    run_command("discuss summary check", as_json, run)
-
-
-@summary_app.command("template")
-def summary_template(
-    project: ProjectOption = None,
-    as_json: JsonOption = False,
-    apply: bool = typer.Option(
-        False, help="Create the editable template file if it does not exist."
-    ),
-):
-    """Show the summary template; --apply writes it as an editable project reference."""
-    from expnote.research import discuss_records as records
-
-    def action():
-        context = open_project(project)
-        text, target, custom = records.summary_template(context)
-        data = {
-            "path": target,
-            "custom": custom,
-            "requiredSections": records.required_sections(context),
-            "text": text,
-        }
-        if apply and not custom:
-            from expnote.research.writeback import _apply_one, plan_owned_file
-
-            ctx = WriteContext.for_project(context)
-            with write_lock(ctx):
-                change = plan_owned_file(ctx, Path(target), text.encode(), "template")
-                if change:
-                    Path(target).parent.mkdir(parents=True, exist_ok=True)
-                    _apply_one(
-                        ctx,
-                        change,
-                        command=invoked("discuss summary template"),
-                        authorization=None,
-                        no_quiet=True,
-                    )
-            data["written"] = True
-        return CommandResult(data, exit_code=4 if not apply and not custom else 0)
-
-    run_command("discuss summary template", as_json, action)
-
-
 @discuss_app.command("signatures")
 def signatures_cmd(
     set_values: list[str] = typer.Option(  # noqa: B008
@@ -3381,6 +3179,12 @@ def prompt_confirmation(text: str) -> str:
 @discuss_app.command("promote")
 def promote_cmd(
     round_no: int = typer.Option(..., "--round", help="A closed round of the topic."),
+    docs: list[str] = typer.Option(  # noqa: B008
+        None,
+        "--doc",
+        help="A main document of the round to copy (repeatable; needed when the "
+        "round has several).",
+    ),
     topic: str | None = typer.Option(None, help="Topic slug (inferred if one)."),
     project: ProjectOption = None,
     as_json: JsonOption = False,
@@ -3390,12 +3194,13 @@ def promote_cmd(
         "the topic id. Agents never use it.",
     ),
 ):
-    """Copy a closed round's summary and the records into the vault (user only)."""
+    """Copy a closed round's main documents and the records into the vault (user
+    only)."""
 
     def plan_only(s, c):
         selected = discussions.infer_topic(s, c, topic)
         return discussions.promote_view(
-            discussions.promote_plan(c, s, selected, round_no)
+            discussions.promote_plan(c, s, selected, round_no, docs or None)
         )
 
     if not apply:
@@ -3435,7 +3240,9 @@ def promote_cmd(
             )
 
         def change(s, c):
-            plan = discussions.promote_plan(c, s, preview["topic"], round_no)
+            plan = discussions.promote_plan(
+                c, s, preview["topic"], round_no, docs or None
+            )
             return discussions.apply_promote(c, s, plan, actor="cli-user")
 
         return _write(project, True, change, actor="cli-user")

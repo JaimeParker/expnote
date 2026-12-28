@@ -87,7 +87,7 @@ dry run 这条真实的命令形状：
 
 ```console
 $ expnote methodology doc new --from $T/epsilon-notes.md \
-    --topic 20260119_clip-vs-kl --kind report \
+    --topic 20260119_clip-vs-kl \
     --slug epsilon-kl-notes --title "Epsilon versus KL-penalty" \
     --for-batch BAT-0002 \
     --outcome DOC-0003/ANN-1=researched \
@@ -101,7 +101,7 @@ outcome 目标；`--outcome` 指定的是批注和 outcome 类型，不是目标
 
 ```console
 $ expnote methodology doc new --from $T/epsilon-notes.md \
-    --topic 20260119_clip-vs-kl --kind report \
+    --topic 20260119_clip-vs-kl \
     --slug epsilon-kl-notes --title "Epsilon versus KL-penalty" \
     --for-batch BAT-0002 \
     --outcome DOC-0003/ANN-1=researched \

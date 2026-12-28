@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from old_schema import as_v30
 from test_discussion_v3 import AUTHOR, P, imported, topic_root, web, write
 from test_discussions import command, respond_fixture
 
@@ -564,6 +565,7 @@ def test_a_v8_store_migrates_to_v10_in_place(tmp_path):
     _decision(tmp_path)
     respond_fixture(tmp_path, {"relayed": [{"quote": "invented words"}]})
     path = store_path("mockid")
+    as_v30(path)
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE decision_thread")
         conn.execute("DROP TABLE discussion_briefs")

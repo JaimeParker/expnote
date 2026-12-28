@@ -2091,6 +2091,7 @@ def build_router(service: ResearchService) -> APIRouter:
         documents_router,
         methodology_router,
         router_for,
+        writing_rules_router,
     )
 
     # The discussions prefix keeps serving pages loaded before the
@@ -2098,6 +2099,7 @@ def build_router(service: ResearchService) -> APIRouter:
     router.include_router(router_for(service))
     router.include_router(methodology_router(service))
     router.include_router(documents_router(service))
+    router.include_router(writing_rules_router(service))
     return router
 
 

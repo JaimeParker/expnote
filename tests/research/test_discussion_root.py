@@ -338,9 +338,7 @@ def test_every_discussion_command_runs_with_an_external_root(tmp_path):
         ("decision", "list", "--status", "all"),
         ("decision", "rule", "DQ-0002", "--title", "Rule", "--apply"),
         ("round", "list"),
-        ("summary", "scaffold", "--model", "m", "--dispatcher", "d", "--write",
-         "04_summary.md"),
-        ("summary", "check", "02_summary.md"),
+        ("doc", "template"),
         ("signatures",),
         ("topic", "show"),
         ("map",),
@@ -351,7 +349,6 @@ def test_every_discussion_command_runs_with_an_external_root(tmp_path):
     ):  # fmt: skip
         result = invoke("discuss", *args, "--json")
         assert result.exit_code in (0, 1), (args, result.output)
-    assert (topic / "04_summary.md").is_file()
     result = invoke("check", "--json")
     assert result.exit_code in (0, 1), result.output
     files = set(snapshot(external))
@@ -430,6 +427,15 @@ def test_root_setting_writes_nothing_until_a_topic_exists(tmp_path):
     assert list(external.rglob("*")) == []
 
 
+def _summary_doc():
+    with AnnotationStore.open_for_preview("mockid") as store:
+        return next(
+            d["doc_id"]
+            for d in store.rows("discussion_docs")
+            if d["file_key"].endswith("02_summary.md")
+        )
+
+
 def test_promote_is_user_only_and_copies_vault_safe_files(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
@@ -453,7 +459,12 @@ def test_promote_is_user_only_and_copies_vault_safe_files(tmp_path, monkeypatch)
         for r in command("round", "list")["data"]["items"]
         if any(d["path"].endswith("02_summary.md") for d in r["documents"])
     )
-    plan = command("promote", "--round", str(summary_round), code=4)["data"]
+    doc = _summary_doc()
+    # Two main documents: the user names the one to copy.
+    command("promote", "--round", str(summary_round), code=2)
+    plan = command("promote", "--round", str(summary_round), "--doc", doc, code=4)[
+        "data"
+    ]
     settled = proj / "discussions-settled"
     assert sorted(f["target"] for f in plan["files"]) == sorted(
         str(p)
@@ -467,18 +478,22 @@ def test_promote_is_user_only_and_copies_vault_safe_files(tmp_path, monkeypatch)
     assert not settled.exists()
     # Not a terminal: refused, whatever flags or variables are set.
     monkeypatch.setenv("EXPNOTE_ACTOR", "user")
-    refused = command("promote", "--round", str(summary_round), "--apply", code=5)
+    refused = command(
+        "promote", "--round", str(summary_round), "--doc", doc, "--apply", code=5
+    )
     assert refused["error"]["code"] == "PROMOTE_USER_ONLY"
     assert "Web UI" in refused["error"]["remediation"]
     assert not settled.exists()
     # An interactive terminal with the wrong confirmation: nothing copied.
     monkeypatch.setattr(discuss_cli, "_interactive", lambda: True)
     result = invoke(
-        "discuss", "promote", "--round", str(summary_round), "--apply", input="nope\n"
+        "discuss", "promote", "--round", str(summary_round), "--doc", doc, "--apply",
+        input="nope\n",
     )
     assert result.exit_code == 5 and not settled.exists()
     result = invoke(
-        "discuss", "promote", "--round", str(summary_round), "--apply", "--json",
+        "discuss", "promote", "--round", str(summary_round), "--doc", doc, "--apply",
+        "--json",
         input="promo\n",
     )  # fmt: skip
     assert result.exit_code == 0, result.output
@@ -495,7 +510,8 @@ def test_promote_is_user_only_and_copies_vault_safe_files(tmp_path, monkeypatch)
     # A vault copy edited by hand is never overwritten.
     (settled / "CONSENSUS.md").write_text("edited in Obsidian\n")
     again = invoke(
-        "discuss", "promote", "--round", str(summary_round), "--apply", "--json",
+        "discuss", "promote", "--round", str(summary_round), "--doc", doc, "--apply",
+        "--json",
         input="promo\n",
     )  # fmt: skip
     assert again.exit_code == 5 and "EXPORT_DIVERGED" in again.output
@@ -521,7 +537,9 @@ def test_web_ui_promotes_a_closed_round_only(tmp_path):
         == 403
     )
     ok = client.post(
-        f"{base}/topics/promo/rounds/{closed}/promote", headers=headers, json={}
+        f"{base}/topics/promo/rounds/{closed}/promote",
+        headers=headers,
+        json={"docs": [_summary_doc()]},
     ).json()
     assert ok["ok"], ok
     assert (proj / "discussions-settled/promo/02_summary.md").is_file()

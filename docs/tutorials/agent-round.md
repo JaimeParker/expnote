@@ -97,7 +97,7 @@ Dry-run this real command shape before writing:
 
 ```console
 $ expnote methodology doc new --from $T/epsilon-notes.md \
-    --topic 20260119_clip-vs-kl --kind report \
+    --topic 20260119_clip-vs-kl \
     --slug epsilon-kl-notes --title "Epsilon versus KL-penalty" \
     --for-batch BAT-0002 \
     --outcome DOC-0003/ANN-1=researched \
@@ -112,7 +112,7 @@ document. Apply only after the batch and outcome target are present:
 
 ```console
 $ expnote methodology doc new --from $T/epsilon-notes.md \
-    --topic 20260119_clip-vs-kl --kind report \
+    --topic 20260119_clip-vs-kl \
     --slug epsilon-kl-notes --title "Epsilon versus KL-penalty" \
     --for-batch BAT-0002 \
     --outcome DOC-0003/ANN-1=researched \

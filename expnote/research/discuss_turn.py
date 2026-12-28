@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 
-from expnote.research import annotation_address
+from expnote.research import annotation_address, doc_supplements
 from expnote.research.annotation_store import (
     annotation_awaiting,
     dump,
@@ -633,6 +633,7 @@ def _docs_published_since(store, topic, since_seq):
         for d in store.rows("discussion_docs")
         if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
     }
+    owned = doc_supplements.owned_ids(store)
     out = {}
     for seq, ident, after in store.conn.execute(
         "SELECT seq, entity_id, after FROM annotation_events WHERE "
@@ -648,7 +649,7 @@ def _docs_published_since(store, topic, since_seq):
             docId=doc["doc_id"],
             title=doc["title"],
             path=doc["file_key"],
-            kind=doc["doc_kind"],
+            kind=doc_supplements.shown_kind(doc, owned),
             label=_seq_label(doc),
             versionSeq=data.get("version_seq"),
             seq=seq,
@@ -816,7 +817,7 @@ def unpublished_documents(store, context, topic):
             except (ResearchError, OSError, ValueError):
                 continue
     found = []
-    for folder in (root, root / "reports"):
+    for folder in (root, root / "reports", root / "supplements"):
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.md")):

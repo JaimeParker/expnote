@@ -877,8 +877,12 @@ def test_round_close_without_the_users_words_neither_closes_nor_exports(
 # ---- promote copies METHODOLOGY.md (11.4) -----------------------------------------
 
 
-def test_promote_copies_the_summary_and_methodology_md(tmp_path):
-    from test_discussion_root import _closed_round_with_summary, setup_external
+def test_promote_copies_the_chosen_document_and_methodology_md(tmp_path):
+    from test_discussion_root import (
+        _closed_round_with_summary,
+        _summary_doc,
+        setup_external,
+    )
 
     _vault, project, external = setup_external(tmp_path)
     _closed_round_with_summary(tmp_path, external)
@@ -892,7 +896,9 @@ def test_promote_copies_the_summary_and_methodology_md(tmp_path):
     client, headers = web()
     base = "/api/research/projects/mockid/discussions"
     applied = client.post(
-        f"{base}/topics/promo/rounds/{closed}/promote", headers=headers, json={}
+        f"{base}/topics/promo/rounds/{closed}/promote",
+        headers=headers,
+        json={"docs": [_summary_doc()]},
     ).json()
     assert applied["ok"], applied
     settled = project / "discussions-settled"
@@ -1776,7 +1782,7 @@ def test_topic_files_skip_null_topic_overview_docs():
             store.create_doc(
                 "DOC-0001",
                 round_id="round",
-                doc_kind="report",
+                doc_kind="document",
                 slug="test",
                 title="Test",
                 file_key="discussions/round/reports/01_test.md",

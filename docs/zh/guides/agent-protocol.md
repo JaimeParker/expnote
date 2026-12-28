@@ -96,7 +96,7 @@ expnote methodology ruling approve RUL-0001 --text-id 4 \
 ```bash
 expnote methodology inbox --json          # 等待的事：批次、回答、待重看项
 expnote methodology status --json         # adopt 详情与计数
-expnote methodology doc new  --topic TOPIC --kind report --slug SLUG \
+expnote methodology doc new  --topic TOPIC --slug SLUG \
   --title "TITLE" --from /tmp/report.md --for-batch BAT-0007 --agent model-name --apply
 expnote methodology respond /tmp/round.yaml --apply --json
 expnote methodology turn check --json     # 页面已是最新时退出 0
@@ -255,7 +255,7 @@ methodology 记录只通过命令读，绝不用 grep 找文件：文档正文�
 ## 文档
 
 ```bash
-expnote methodology doc new --topic TOPIC --kind report --slug SLUG \
+expnote methodology doc new --topic TOPIC --slug SLUG \
   --title "TITLE" --from /tmp/report.md --agent model-name --apply
 expnote methodology doc publish DOC-0012 --from /tmp/report-v2.md --agent model-name --apply
 expnote methodology doc show DOC-0012 --version 2 --lines 1:40

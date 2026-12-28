@@ -236,11 +236,11 @@ def test_p0_3_light_publish_atomicity_and_from_creates_missing_target(tmp_path):
 
     assert current_text() == src.read_text()
 
-    # Multi-file invocation: tracked rewrite + conflicting second summary must
+    # Multi-file invocation: tracked rewrite + a new file under a taken number must
     # leave the first document's text untouched when SQLite rolls back.
     src_v2 = tmp_path / "src_v2.md"
     src_v2.write_text("# S1 v2\n" + AUTHOR + "\nUpdated.\n", encoding="utf-8")
-    second_summary = topic_dir / "02_second_summary.md"
+    second_summary = topic_dir / "01_second_summary.md"
     second_summary.write_text("# S2\n" + AUTHOR + "\nDuplicate.\n", encoding="utf-8")
     failed = command(
         "publish",

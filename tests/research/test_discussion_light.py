@@ -181,9 +181,9 @@ def test_documents_scenarios_and_four_invocations(tmp_path):
     command("publish", str(second), "--apply")
     third = root / "10_third.md"
     third.write_text("# Third\n" + author)
-    command("publish", str(third), "--apply", code=5)
+    command("publish", str(third), "--apply")  # any number of them in a round
     hits = command("find", "needle")["data"]["items"]
-    assert [h["type"] for h in hits] == ["ruling", "report-section", "feedback"]
+    assert [h["type"] for h in hits] == ["ruling", "document-section", "feedback"]
     assert all(
         {
             "type",

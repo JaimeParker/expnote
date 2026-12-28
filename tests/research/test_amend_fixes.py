@@ -184,7 +184,7 @@ def _memory_doc(text):
         store.create_round("round", title="Round")
         sha = discussions.store_text(store, text)
         store.create_doc(
-            "DOC-0001", round_id="round", doc_kind="report", slug="x", title="X",
+            "DOC-0001", round_id="round", doc_kind="document", slug="x", title="X",
             file_key="discussions/round/reports/01_x.md", sha256=sha, report_seq=1,
         )  # fmt: skip
     return store, sha

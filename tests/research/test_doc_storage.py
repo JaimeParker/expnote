@@ -268,7 +268,7 @@ def test_publish_writes_no_file_and_keeps_disk_sha(world):
     assert early["disk_sha256"] == early["current_sha256"]
     before = listing()
     later = new_doc(scratch)
-    assert later["file_key"].endswith(f"{TOPIC}/reports/02_later.md")
+    assert later["file_key"].endswith(f"{TOPIC}/02_later.md")
     assert later["disk_sha256"] == ""
     assert not file_path(open_project("mockid").resolved, later["file_key"]).exists()
     assert stored(later["current_sha256"]) == text("Later", "Later line.")
@@ -298,7 +298,7 @@ def test_publish_writes_no_file_and_keeps_disk_sha(world):
 
 def test_new_document_is_not_created_over_a_file(world):
     _, scratch, _ = world
-    (root() / TOPIC / "reports/02_taken.md").write_bytes(b"placeholder")
+    (root() / TOPIC / "02_taken.md").write_bytes(b"placeholder")
     source = scratch / "taken.md"
     source.write_bytes(text("Taken", "Line."))
     out = run(
@@ -317,7 +317,7 @@ def test_doc_new_needs_an_agent_and_previews_by_default(world):
     assert run(*args, code=2)["error"]["code"] == "USAGE_BAD_ACTOR"
     before = counts()
     preview = run(*args, *AGENT, code=4)["data"]
-    assert preview["applied"] is False and preview["document"]["doc_kind"] == "note"
+    assert preview["applied"] is False and preview["document"]["doc_kind"] == "document"
     assert counts() == before
 
 

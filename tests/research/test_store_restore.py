@@ -47,6 +47,7 @@ USERS_WORDS_OR_DECISIONS = {
     "plan_exemptions",  # a plan the user left out of the map
     "doc_supplements",  # the documents attached to a version (a bundle restores them)
     "doc_attachments",  # the files of a page (a bundle restores the rows)
+    "writing_rules",  # the user's writing rules (a bundle restores them)
     "records",
     "record_events",
     "record_aliases",

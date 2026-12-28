@@ -37,7 +37,7 @@ def seeded():
         store.create_doc(
             "DOC-0001",
             round_id="round",
-            doc_kind="report",
+            doc_kind="document",
             slug="test",
             title="Test",
             file_key="discussions/round/reports/01_test.md",

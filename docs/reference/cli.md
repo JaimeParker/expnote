@@ -258,7 +258,8 @@ Markdown files are written only by explicit `doc export`, `methodology
 export`, or user-only `promote`.
 
 ```bash
-expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
+expnote methodology doc template        # the outline of a main document, notes on each section, your writing rules
+expnote methodology doc new --from draft.md --slug warmup --title "…" --topic <topic> --apply --agent <model>
 expnote methodology doc publish DOC-0001 --from draft-v2.md --amend|--new-version --note "…" --apply --agent <model>
 expnote methodology doc show DOC-0001 [--version 2 --lines]
 expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
@@ -312,7 +313,9 @@ writes of a stored page's metadata amend it: `ev label set` / `ev label
 commit`, frontmatter status writes (plan, exec and result transitions) and the
 result review; `plan reopen` makes a new version.
 
-`--kind` is `summary`, `report` or `note`. Number and path are assigned;
+A topic holds main documents and their supplements (`--supplement`), any number per
+round; `--kind` of earlier versions (`summary`, `report`, `note`) is ignored with the
+warning `DOC_KIND_RETIRED`. Number and path are assigned;
 `VER_-` / `DOC-` ids are stable. `doc write-revisions` writes `revisions/<sha>.md`
 for stored texts that lack one (`DOC_TEXTS_MISSING` blocks old code from reading
 them otherwise).
@@ -348,17 +351,18 @@ points to `methodology doc edit` for a PLAN or Analysis, `ev publish` for an EV
 or appendix, and `res publish` for a RES. `doc supplement-add` appends
 supplements to one named parent
 version (`--version` is required); `--supplement FILE` (repeatable) publishes a
-supplement report under its parent's number (`DOC-0001/S01`, no `DOC` number of its
+supplement under its parent's number (`DOC-0001/S01`, no `DOC` number of its
 own) and binds it to the next slot, and
 `--supplements-manifest YAML` takes `supplements: [{title, file} | {doc,
 version}, slot?]` with `file` paths relative to the manifest. Existing bindings
 are never overwritten, at least one supplement is required, and nothing is
 scanned implicitly.
 
-`doc supplement-move` makes a report that was published on its own a supplement of
+`doc supplement-move` makes a document that was published on its own a supplement of
 another document of its topic. It is bound to the next slot of the parent's current
 version, and its id changes from `DOC-0003` to `DOC-0001/S<nn>` (stored as
-`DOC-0001-S<nn>`). Title, versions, annotations and attachments stay, stored
+`DOC-0001-S<nn>`). A document that the parent already cites (a `{doc, version}`
+entry) keeps the slot it has there. Title, versions, annotations and attachments stay, stored
 references follow, and the old id keeps leading to it. The dry run (exit `4`) prints
 the new id, the slot, the rows that change per column, the old ids that work
 afterwards, the `doc` counter, each text that names the old id (such text is not
@@ -366,10 +370,10 @@ changed) and a `planHash`. `--apply` needs `--expected-plan-hash`; it writes a
 backup beside the store first (`annotations.sqlite.ids-<hash>.bak`) and makes the
 change in one transaction, and says how to put the backup back. By default the
 number is not used again, also not by `project ids`.
-`--release-number` gives the number back to the next report (only when it is the
-last number given out); from then on the old id names that report. Refused
-(`DOC_SUPPLEMENT_INVALID`, exit `2`): a document that is not a report, that a slot
-already holds or that has supplements, and a parent that is the same document, is
+`--release-number` gives the number back to the next document (only when it is the
+last number given out); from then on the old id names that document. Refused
+(`DOC_SUPPLEMENT_INVALID`, exit `2`): a document that
+already belongs to a main document as a supplement or that has supplements, and a parent that is the same document, is
 itself a supplement or is in another topic.
 
 ### Topics, rounds and turn hygiene
@@ -387,10 +391,11 @@ expnote methodology turn check --json
 expnote methodology find "<words>"
 expnote methodology signatures [--set "…"] --apply
 expnote methodology root [--set /abs/path --move] [--clear] --apply
-expnote methodology promote --round N --apply
+expnote methodology promote --round N [--doc DOC-0042] --apply
 ```
 
-`promote --apply` is the user's act: it runs only in an interactive terminal or
+`promote` copies the main document of a closed round, or those named with `--doc`
+(needed when it has several). `promote --apply` is the user's act: it runs only in an interactive terminal or
 through the Web UI. `round close` writes the export bundle afterwards; an unset
 destination is `WARN EXPORT_DIR_UNSET` and an unwritable one is `WARN
 EXPORT_FAILED`, and the close stands either way.
@@ -621,6 +626,12 @@ pre-fills a plan/status comparison table. In vault projects it is placed in the
 profile's `folders.analysis` directory (default `analyses`); in managed
 SQLite-carried projects it is stored in `annotations.sqlite` and appears at
 `@docs/<doc-id>.md` as an Overview `analysis` document.
+
+Every `new` command that creates a page answers with `writing`: `template`, the
+template's notes on how to write the page (the page leaves them out), and
+`rules`, the user's writing rules for the project (none until the user adds one
+in the Web UI). `methodology inbox` lists the same rules under `writingRules`,
+and `project brief` under `methodology.writingRules`.
 
 An analysis may belong to one plan: `--plan` writes the page's `plan` link, and the
 plan page and `plan bundle` (section `analyses`) then list it. `results` may still name
@@ -1203,8 +1214,8 @@ older expnote refuses that remote (`BACKUP_SCHEMA_TOO_NEW`).
 
 | Page | Id |
 |---|---|
-| methodology report, summary or topic note | `DOC-nnnn` |
-| supplement of a report | `<report>/S<nn>` (stored as `<report>-S<nn>`) |
+| methodology main document | `DOC-nnnn` |
+| its supplement | `<document>/S<nn>` (stored as `<document>-S<nn>`) |
 | plan, execution, result | the id in its frontmatter: `PLAN-001`, `PLAN-001-S1`, `RES-PLAN-001` |
 | evidence page, its appendix | `EV-<plan id>-<n>`, `EV-<plan id>-<n>-A` (then `-A2`, …) |
 | evidence without a plan | `EV-nnnn` |

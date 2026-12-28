@@ -104,18 +104,18 @@ both are in force in the sample.
 
 ## Supplements
 
-One document version can point to additional reports or named document
+One document version can point to supplements or named document
 versions:
 
 ```bash
 expnote methodology doc supplement-add DOC-0042 --version 2 \
-  --supplement report.md --agent <model> --apply
+  --supplement reading.md --agent <model> --apply
 ```
 
 Use `--supplements-manifest` for several declared supplements. No scan is
 implicit, and a parent version is bound without overwriting earlier bindings.
 A supplement published this way takes no `DOC-` number: it is `DOC-0042/S01`.
-A report that already has a number of its own becomes a supplement with
+A document that already has a number of its own becomes a supplement with
 `expnote methodology doc supplement-move DOC-0044 --parent DOC-0042`; the old
 number keeps leading to it.
 
@@ -139,8 +139,18 @@ it, change its type or delete it.
 
 When the body gets a new version, annotations that are still unresolved stay on
 the current page of an Overview or Runs document, under **Earlier versions**,
-with the version they were written on. You can reply to them or set their status
-there; **View in vN** opens the text they were written on.
+with the version they were written on. The group is folded until you open it. You
+can reply to them or set their status there; **View in vN** opens the text they
+were written on.
+
+A comment that holds for every document ("state the conclusion first") can become
+a writing rule of the project: **More → Make this a rule** on one of your
+annotations of a project document. Reword it and save. A project starts with no
+rules, and only you add them; edit or remove them, or write a new one, in
+**Settings → Templates**. Agents get them when they create a page (`new`), start a
+methodology document (`doc template`), read the inbox or read the project brief. They are separate from the working
+agreements (`WA-nnnn`) on the Methodology page, which say how you and the agents
+work together.
 
 ## Several agents in one thread
 

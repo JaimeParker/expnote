@@ -36,6 +36,7 @@ KINDS = {
     "appendix": "evidence-appendix",
     "res": "result",
     "analysis": "research-analysis",
+    "methodology": None,  # a document of a topic: an author block, no YAML type
 }
 SCOPES = ("project", "global")
 GLOBAL_DIR = "research-templates"
@@ -238,6 +239,13 @@ def _invalid(message: str) -> ResearchError:
 
 
 def _example_subs(context: ProjectContext, kind: str) -> dict[str, str]:
+    if kind == "methodology":
+        return {
+            "title": 'Example "A"',
+            "model": "model-x",
+            "dispatcher": "main session",
+            "date": "2026-01-02",
+        }
     plan_id = "EXAMPLE-9100A"
     plan = f"{plan_id}--Example"
     title = 'Example "A"'
@@ -264,6 +272,21 @@ def _example_subs(context: ProjectContext, kind: str) -> dict[str, str]:
     return newnote.template_subs(context, "2026-01-02", **extra)
 
 
+def _check_methodology(text: str, title: str) -> str:
+    """What `methodology doc new` needs of a document written from the template."""
+    from expnote.research.discussions import parse_author_block
+
+    found = parse_author_block(text, "01_example.md")
+    if not all(found.get(k) for k in ("model", "dispatcher", "date", "author_status")):
+        raise _invalid(
+            "Include the author block: model, dispatcher, date and status, one per "
+            "line (- Model: {{model}})."
+        )
+    if found["title"] != title:
+        raise _invalid("The first heading must be # {{title}}.")
+    return text
+
+
 def _sample(context: ProjectContext, kind: str, text: str, scope: str) -> str:
     profile = context.profile
     subs = _example_subs(context, kind)
@@ -274,6 +297,8 @@ def _sample(context: ProjectContext, kind: str, text: str, scope: str) -> str:
     if left:
         variables = ", ".join("{{" + name + "}}" for name in left)
         raise _invalid(f"Unknown template variables: {variables}.")
+    if kind == "methodology":
+        return _check_methodology(rendered, subs["title"])
     note = parse_note(Path("example.md"), "example.md", rendered)
     if note.fm_error:
         raise _invalid(note.fm_error)

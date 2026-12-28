@@ -107,8 +107,13 @@ const state = { homeLayout: 'default', projects: [{ id: 'mockid', name: 'Proj' }
     row('PLAN-5', 'superseded', '2026-05-01', 'DEC-0010'),
     row('PLAN-6', 'closed', '2026-04-01', 'DEC-0005'),
     row('PLAN-7', 'closed', '2026-01-01', 'DEC-0001'),
+    row('PLAN-8', 'confirmed', null, null), // its result is confirmed; it is not closed yet
   ];
   payloads['/projects/mockid/plans'] = { data: { plans: many } };
+  payloads['/projects/mockid/decisions'] = { data: { decisions: [
+    { ...decisions[0], id: 'DEC-2', number: 2, date: '2026-05-01', plans: ['PLAN-2', 'PLAN-4'] },
+    { ...decisions[0], id: 'DEC-3', number: 3, date: '2025-11-01', plans: ['PLAN-7'] },
+  ] } };
   const ids = (rows) => rows.map((r) => r.byClass('plan-tag')[0]?.textContent || r.textContent.split(/\s/)[0]);
   const { node } = await PAGES.plans({ project: 'mockid', params: new URLSearchParams(), api: fakeApi([]), state });
   const finished = node.byTag('details').find((d) => d.getAttribute('id') === 'finished');
@@ -124,12 +129,37 @@ const state = { homeLayout: 'default', projects: [{ id: 'mockid', name: 'Proj' }
   more.dispatch('click');
   assert.equal(rows[3].hidden, true);
   const running = node.byClass('plans-panel')[0].byClass('plan-rows')[0].byClass('plan-row');
-  assert.equal(running.length, 1, 'every open plan shows');
+  assert.equal(running.length, 2, 'every open plan shows');
+
+  // The decisions chart names the same plans: every open one and the latest three finished.
+  const chart = node.byClass('lanes-panel')[0];
+  const lanes = () => {
+    const holder = chart.byClass('lanes-scroll')[0];
+    holder.clientWidth = 900;
+    dom.resize(holder);
+    return holder.byClass('lane-label').map((el) => el.textContent).sort();
+  };
+  const everyPlan = ['PLAN-2', 'PLAN-3', 'PLAN-4', 'PLAN-5', 'PLAN-6', 'PLAN-7', 'PLAN-8'];
+  const labels = () => chart.byClass('axis-label').map((el) => el.textContent).join(' ');
+  assert.deepEqual(lanes(), ['PLAN-2', 'PLAN-4', 'PLAN-5', 'PLAN-6', 'PLAN-8']);
+  assert.doesNotMatch(labels(), /2025/, 'the dates are those of the lanes shown');
+  const all = chart.byClass('plan-rows-more')[0];
+  assert.equal(all.textContent, 'Show all 7 plans');
+  assert.equal(all.getAttribute('aria-expanded'), 'false');
+  all.dispatch('click');
+  assert.deepEqual(lanes(), everyPlan);
+  assert.match(labels(), /2025/);
+  assert.equal(all.textContent, 'Hide earlier closed plans');
+  all.dispatch('click');
+  assert.equal(lanes().length, 5);
 
   const filtered = (await PAGES.plans({ project: 'mockid', params: new URLSearchParams('status=closed'), api: fakeApi([]), state })).node;
-  const all = filtered.byTag('details').find((d) => d.getAttribute('id') === 'finished');
-  assert.equal(all.byClass('plan-rows-more').length, 0, 'a status filter shows every plan');
-  assert.ok(all.byClass('plan-row').every((r) => !r.hidden));
+  const listed = filtered.byTag('details').find((d) => d.getAttribute('id') === 'finished');
+  assert.equal(listed.byClass('plan-rows-more').length, 0, 'a status filter shows every plan');
+  assert.ok(listed.byClass('plan-row').every((r) => !r.hidden));
   payloads['/projects/mockid/plans'] = { data: { plans } };
+  payloads['/projects/mockid/decisions'] = { data: { decisions } };
+  const few = (await PAGES.plans({ project: 'mockid', params: new URLSearchParams(), api: fakeApi([]), state })).node;
+  assert.equal(few.byClass('plan-rows-more').length, 0, 'nothing to hide, no button');
 }
 console.log('ok');

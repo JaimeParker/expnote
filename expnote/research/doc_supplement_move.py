@@ -3,10 +3,11 @@ supplement of another document of its topic.
 
 The document is bound to the next slot of the parent's current version as an owned
 child, and its id changes from `DOC-nnnn` to `<parent>-S<nn>`, as if it had been
-published with `--supplement`. `project_ids.rewrite` carries the new id into every
-column that holds one, keeps the replaced id in `doc_id_aliases` and checks the
-result; this module decides what may move, binds the slot in the same transaction
-and says what the change does.
+published with `--supplement`. A document that the parent already cites (a slot
+with `owned=0`) keeps that slot, which then owns it. `project_ids.rewrite` carries
+the new id into every column that holds one, keeps the replaced id in
+`doc_id_aliases` and checks the result; this module decides what may move, binds the
+slot in the same transaction and says what the change does.
 
 The replaced number is kept back: no later document takes it, also after
 `project ids` (`project_ids.kept_numbers`), so a text that names it
@@ -21,6 +22,7 @@ import json
 
 from expnote.db import now_iso
 from expnote.research import doc_ids, doc_supplements, project_ids
+from expnote.research.doc_kinds import METHODOLOGY_DOC
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.landmarks import PINS_META
@@ -43,10 +45,13 @@ class Move:
     old: str
     new: str
     title: str
-    version: int
+    version: int  # what the slot holds
+    current: int
     parent: str
     parent_version: int
     slot: str
+    bound: bool  # the parent's current version cites it in `slot` already
+    citations: int  # slots of the parent, in all its versions, that cite it
     release: bool
     counter_before: int | None
     plan: project_ids.Plan
@@ -57,6 +62,13 @@ class Move:
 
     def bind(self, store) -> None:
         """The slot on the parent, before the id changes (the caller's transaction)."""
+        store.conn.execute(
+            "UPDATE doc_supplements SET owned=1 "
+            "WHERE parent_doc_id=? AND child_doc_id=?",
+            (self.parent, self.old),
+        )
+        if self.bound:
+            return
         doc_supplements.bind(
             store,
             self.parent,
@@ -93,25 +105,25 @@ def _check(store, doc: dict, parent: dict) -> None:
             f"{old} cannot be a supplement of itself",
             "name another document with --parent",
         )
-    if bound := _bound(store.conn, old):
-        where = ", ".join(f"{p}/S{n:02d}" for p, n, _ in bound)
+    if bound := [(p, n) for p, n, owned in _bound(store.conn, old) if owned]:
+        where = ", ".join(f"{p}/S{n:02d}" for p, n in bound)
         raise _refused(
             "already-supplement",
             f"{doc_ids.display(old)} is already a supplement ({where})",
-            "a document that a slot holds, now or in an earlier version of the "
-            "parent, keeps its id; see `methodology doc show DOC --annotations`",
+            "it stays with the document it belongs to; see "
+            "`methodology doc show DOC --annotations`",
         )
-    if doc["topic_id"] is None or doc["doc_kind"] != "report":
+    if doc["topic_id"] is None:
         raise _refused(
-            "not-a-report",
-            f"{old} is a {doc['doc_kind']}, not a methodology report",
-            "only a report of a topic (`doc new --kind report`) becomes a supplement",
+            "not-methodology",
+            f"{old} is a {doc['doc_kind']}, not a methodology document",
+            "only a document of a topic (`doc new`) becomes a supplement",
         )
     if not doc_ids.is_doc_number(old):
         raise _refused(
-            "not-a-report-number",
+            "not-a-doc-number",
             f"{old} has no DOC number of its own",
-            "name a report by its DOC-nnnn",
+            "name a document by its DOC-nnnn",
         )
     if store.conn.execute(
         "SELECT 1 FROM doc_supplements WHERE parent_doc_id=? LIMIT 1", (old,)
@@ -119,13 +131,13 @@ def _check(store, doc: dict, parent: dict) -> None:
         raise _refused(
             "has-supplements",
             f"{old} has supplements of its own",
-            "a supplement has no supplements; keep this report as it is",
+            "a supplement has no supplements; keep it as it is",
         )
     if parent["topic_id"] is None:
         raise _refused(
             "parent-not-methodology",
             f"{new_parent} is a {parent['doc_kind']}, not a methodology document",
-            "name a report, summary or note of the same topic with --parent",
+            "name a main document of the same topic with --parent",
         )
     if doc_ids.supplement_parts(new_parent) or any(
         owned for *_, owned in _bound(store.conn, new_parent)
@@ -188,7 +200,16 @@ def make_move(store, doc: str, parent: str, *, release: bool) -> Move:
     target = store.get("discussion_docs", parent)
     _check(store, row, target)
     old, parent_id = row["doc_id"], target["doc_id"]
-    slot = doc_supplements.next_slot(store, parent_id)
+    parent_version = int(target["current_version_seq"])
+    cited = store.conn.execute(
+        "SELECT parent_version_seq, slot_no, child_version_seq FROM doc_supplements "
+        "WHERE parent_doc_id=? AND child_doc_id=? "
+        "ORDER BY child_version_seq DESC, slot_no",
+        (parent_id, old),
+    ).fetchall()
+    held = next((c for c in cited if c[0] == parent_version), None)
+    current = int(row["current_version_seq"])
+    slot = f"S{held[1]:02d}" if held else doc_supplements.next_slot(store, parent_id)
     new = doc_ids.supplement_id(parent_id, slot)
     heads = {r["doc_id"]: r["current_sha256"] for r in store.rows("discussion_docs")}
     if new in heads:
@@ -204,15 +225,18 @@ def make_move(store, doc: str, parent: str, *, release: bool) -> Move:
     scope = f"ann:doc:{old}"
     if scope in counters:
         counters[f"ann:doc:{new}"] = counters.pop(scope)
-    page = project_ids.Page(old, new, "report", row["slug"], row["title"])
+    page = project_ids.Page(old, new, METHODOLOGY_DOC, row["slug"], row["title"])
     return Move(
         old=old,
         new=new,
         title=row["title"],
-        version=int(row["current_version_seq"]),
+        version=int(held[2]) if held else current,
+        current=current,
         parent=parent_id,
-        parent_version=int(target["current_version_seq"]),
+        parent_version=parent_version,
         slot=slot,
+        bound=held is not None,
+        citations=len(cited),
         release=release,
         counter_before=before,
         plan=project_ids.Plan([page], counters, [], [], heads),
@@ -265,6 +289,7 @@ def _aliases(store, move: Move) -> list[dict]:
 def _data(store, project_id: str, move: Move) -> dict:
     found, skipped = project_ids.mentions(store, move.plan, project_id)
     keep = ("store", "table", "column", "key", "count")
+    owned = {"table": "doc_supplements", "column": "owned", "rows": move.citations}
     data = {
         "project": project_id,
         "docId": move.old,
@@ -275,9 +300,10 @@ def _data(store, project_id: str, move: Move) -> dict:
         "parent": move.parent,
         "parentVersion": move.parent_version,
         "slot": move.slot,
-        "rewrites": rewrites(store, move.plan.rename),
+        "rewrites": [owned] * bool(move.citations)
+        + rewrites(store, move.plan.rename),
         "rowsAdded": [
-            {"table": "doc_supplements", "rows": 1},
+            *([] if move.bound else [{"table": "doc_supplements", "rows": 1}]),
             {"table": "doc_id_aliases", "rows": 1},
         ],
         "aliases": _aliases(store, move),
@@ -306,16 +332,28 @@ def _data(store, project_id: str, move: Move) -> dict:
 
 
 def _warnings(move: Move) -> list[dict]:
-    if not move.release:
-        return []
-    return [
-        {
-            "code": "NUMBER_RELEASED",
-            "message": f"the next report takes {move.old}; from then on {move.old} "
-            f"names that report and no longer leads to {move.address}. The texts "
-            "listed under mentions are not changed and will name the new report",
-        }
-    ]
+    out = []
+    if move.version < move.current:
+        out.append(
+            {
+                "code": "SLOT_HOLDS_OLDER_VERSION",
+                "message": f"{move.parent} cites version {move.version} of {move.old} "
+                f"and stays on it; version {move.current} is newer. To show that one, "
+                f"publish {move.parent} with a manifest entry {{slot: {move.slot}, "
+                f"doc: {move.address}, version: {move.current}}}",
+            }
+        )
+    if move.release:
+        out.append(
+            {
+                "code": "NUMBER_RELEASED",
+                "message": f"the next report takes {move.old}; from then on "
+                f"{move.old} names that report and no longer leads to {move.address}. "
+                "The texts listed under mentions are not changed and will name the "
+                "new report",
+            }
+        )
+    return out
 
 
 def _carry_out(store, move: Move, *, keep: bool) -> list[str]:
@@ -453,7 +491,7 @@ def render(data: dict) -> str:
     lines = [
         f'{data["docId"]} "{data["title"]}" (version {data["versionSeq"]})',
         f"  becomes {data['address']}, stored as {data['newId']}",
-        f"  bound to slot {data['slot']} of {data['parent']} version "
+        f"  held by slot {data['slot']} of {data['parent']} version "
         f"{data['parentVersion']} (its current version)",
         "rows changed:",
         *(f"  {r['table']}.{r['column']}: {r['rows']}" for r in data["rewrites"]),

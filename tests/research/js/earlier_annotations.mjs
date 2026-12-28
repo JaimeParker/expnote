@@ -12,7 +12,7 @@ document.compatMode = 'CSS1Compat';
 Element_.prototype.matches = () => false;
 document.createRange = () => ({setStart() {}, setEnd() {}, setStartBefore() {}, setEndAfter() {}});
 const {annotate} = await import('/research/annotator.js');
-const {DocumentReaderPage, AnnotatableDocPage} = await import('/research/doc-page.js');
+const {DocumentReaderPage, AnnotatableDocPage, captureDetailsState, applyDetailsState} = await import('/research/doc-page.js');
 const {setLang} = await import('/research/i18n-research.js');
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0)); };
 
@@ -40,7 +40,9 @@ setLang('en');
   const {panel, followups, writes, reloads} = mount({earlierOpen: [earlier()]});
   const [group] = panel.byClass('annotation-earlier');
   assert.ok(group, 'the group renders');
-  assert.match(group.byTag('h3')[0].textContent, /Earlier versions/);
+  assert.equal(group.byTag('summary')[0].byTag('h3')[0].textContent, 'Earlier versions (1)');
+  assert.ok(!group.open && !group.hasAttribute('open'), 'the group is folded until the reader opens it');
+  assert.equal(group.byClass('annotation-earlier-unread')[0].hidden, true, 'nothing unread, nothing said');
   const [card] = group.byClass('annotation-card');
   assert.equal(card.getAttribute('data-ann-id'), 'ANN-7');
   assert.equal(card.byClass('annotation-earlier-version')[0].textContent, 'v2');
@@ -62,6 +64,62 @@ setLang('en');
   assert.deepEqual(followups[1], ['annotations/ANN-7/status', {expectedVersion: 4, status: 'settled'}]);
   assert.equal(writes.length, 0, 'follow-ups use the follow-up route');
   assert.equal(reloads(), 2);
+}
+// The folded row says how many replies in it are unread; once open, the cards say it.
+{
+  const row = {...earlier(), unreadCount: 2};
+  const {panel} = mount({earlierOpen: [row, {...earlier(), id: 'ANN-8', label: 'ANN-8', unreadCount: 1}]});
+  const [group] = panel.byClass('annotation-earlier');
+  const [chip] = group.byClass('annotation-earlier-unread');
+  assert.equal(chip.textContent, '3 unread');
+  assert.ok(!chip.hidden);
+  group.open = true; group.dispatch('toggle');
+  assert.equal(chip.hidden, true);
+  row.unreadCount = 0; // read meanwhile (annotation-activity.js keeps the row's count)
+  group.open = false; group.dispatch('toggle');
+  assert.equal(chip.textContent, '1 unread');
+  assert.ok(!chip.hidden);
+}
+// Settling one card reloads the panel with a smaller count: the group stays as the reader left it.
+{
+  const before = mount({earlierOpen: [earlier(), {...earlier(), id: 'ANN-8', label: 'ANN-8'}]}).panel;
+  before.byClass('annotation-earlier')[0].open = true;
+  const after = mount({earlierOpen: [earlier()]}).panel;
+  applyDetailsState(after, captureDetailsState(before));
+  assert.equal(after.byClass('annotation-earlier')[0].open, true);
+}
+// "Make this a rule": the user's comment, worded as a rule, joins the project's writing rules.
+{
+  const added = [];
+  const mine = {...earlier(), id: 'ANN-9', label: 'ANN-9', version_seq: 3, versionSeq: 3, body: 'State the conclusion first here.'};
+  let refuse = true;
+  const addRule = async (ann, text) => {
+    added.push([ann.id, text]);
+    if (refuse) throw new Error('not now');
+    return {data: {rules: []}};
+  };
+  const {panel} = mount({annotations: [mine, {...mine, id: 'ANN-10', author_type: 'agent'}]}, {adapter: {...overview, addRule}});
+  const ruleGroups = root => root.byClass('annotation-more-group').filter(g => g.getAttribute('data-group') === 'rule');
+  const groups = ruleGroups(panel);
+  assert.equal(groups.length, 1, "offered on the user's comments only");
+  const [form] = groups[0].byClass('annotation-rule-form');
+  assert.equal(form.hidden, true);
+  groups[0].byClass('annotation-rule-open')[0].dispatch('click');
+  assert.equal(form.hidden, false);
+  const [text] = form.byTag('textarea');
+  assert.equal(text.value, 'State the conclusion first here.');
+  text.value = ' State the conclusion first. ';
+  const save = form.byClass('annotation-rule-save')[0];
+  save.dispatch('click');
+  await settle();
+  assert.deepEqual(added, [['ANN-9', 'State the conclusion first.']]);
+  assert.equal(form.hidden, false, 'a refusal keeps the text');
+  assert.match(form.textContent, /not now/);
+  refuse = false;
+  save.dispatch('click');
+  await settle();
+  assert.equal(form.hidden, true);
+  assert.equal(ruleGroups(mount({annotations: [mine]}).panel).length, 0, 'a document of no project offers none');
 }
 // Nothing to show: nothing rendered.
 for (const data of [{}, {earlierOpen: []}]) {
@@ -108,5 +166,11 @@ for (const [lang, heading, view] of [['zh', '更早版本的批注', '在 v2 中
   globalThis.location = {hash: '#/doc/doc-a'};
   assert.equal(page.annotatorAdapter(env).hrefForVersion(2), '#/doc/doc-a?v=2');
   assert.equal(page.resolveAnnotation('ANN-7', env).id, 'ANN-7');
+  // Landing on that card opens the group it is folded in.
+  const {panel} = mount({earlierOpen: [earlier()]});
+  const [group] = panel.byClass('annotation-earlier');
+  page.node = panel;
+  assert.ok(page.scrollToAnnotation('ANN-7', env, {scroll: false}));
+  assert.ok(group.open === true || group.hasAttribute('open'));
 }
 console.log('earlier versions group passed');

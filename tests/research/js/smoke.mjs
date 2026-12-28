@@ -769,14 +769,14 @@ check("the discarded draft is gone", await waitFor(() => templateControl("templa
 markdown = templateControl("template-markdown");
 markdown.value += "\n## Settings smoke test\n";
 markdown.dispatch("input");
-templates.byTag("form")[0].dispatch("submit");
+templates.byClass("template-form")[0].dispatch("submit");
 check("Save template persists from Settings", await waitFor(() => templates.textContent.includes("Template saved.")));
 check("Saved Markdown is editable", templateControl("template-markdown").value.includes("Settings smoke test"));
 const firstSave = templateControl("template-markdown").value;
 markdown = templateControl("template-markdown");
 markdown.value += "\n## Second save\n";
 markdown.dispatch("input");
-templates.byTag("form")[0].dispatch("submit");
+templates.byClass("template-form")[0].dispatch("submit");
 check("a second save persists", await waitFor(() => templateControl("template-markdown")?.value.includes("Second save") &&
   buttonLike(templates, "Restore previous").getAttribute("disabled") === null));
 buttonLike(templates, "Restore previous").dispatch("click");

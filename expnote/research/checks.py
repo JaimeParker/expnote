@@ -1427,7 +1427,7 @@ def _document_section_warnings(conn):
                 "SELECT l.dst FROM links l JOIN discussion_docs d ON d.doc_id=l.dst "
                 "WHERE l.src=? AND l.rel='raised-in' AND l.removed_at IS NULL "
                 "AND d.topic_id IS NOT NULL "
-                "AND d.doc_kind IN ('summary','report','note') "
+                "AND d.doc_kind IN ('document','summary','report','note') "
                 "ORDER BY l.link_id",
                 (rec_id,),
             )

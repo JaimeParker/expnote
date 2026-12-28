@@ -573,41 +573,78 @@ applied 1 change(s)
 
 Write the synthesis as the Analysis body (without the `---` frontmatter block)
 to `$T/analysis-body.md`: keep the `Results compared` table the command
-generated and fill the other sections.
+generated and fill the other sections. The command also prints how to write each
+section (`how to write this page`) and your writing rules, if you added any; read
+them first.
 
 ```markdown
-# Analysis: Clip epsilon sweep synthesis
+# Clip epsilon sweep synthesis
 
-## Question this analysis answers
+## 1. Introduction
 
-Does the epsilon sweep change how the trust-region target should be read for the
-next comparison?
+PLAN-001 compared TRPO with PPO-clip, and PLAN-002 swept the clip range of
+PPO-clip. This page asks whether the sweep changes how the trust-region target
+should be read for the next comparison. It does not: in both cycles the mean KL
+stays below the target.
 
-## Results compared
+**Results compared**
 
 | Result | Plan | Verdict/status |
 |---|---|---|
 | [[RES--PLAN-001 Two-arm readout]] | [[PLAN-001--TRPO vs PPO-clip baseline]] | confirmed |
 | [[RES--PLAN-002 Epsilon sweep readout]] | [[PLAN-002--Clip epsilon ablation]] | confirmed |
 
-## Synthesis
+## 2. Preliminary
 
-Both confirmed Results are synthetic toy readouts. RES-PLAN-001 kept PPO-clip
-inside the TRPO seed spread with mean KL below the trust-region target.
-RES-PLAN-002 repeated the check for the eps3 sweep with one clip range and again
-kept mean KL below the target. Across the two cycles the trust-region target
-reads as a stable pre-registered threshold, not a quantity that moved when the
-arm changed.
+### 2.1 Names and symbols
 
-## Consequences for methodology
+| Name or symbol | Meaning |
+|---|---|
+| $\bar D$ | the mean KL of one policy update, Eq. (1) |
+| trust-region target | the pre-registered upper limit of $\bar D$ |
+
+### 2.2 Equations
+
+$$
+\bar D = \mathbb E_t\left[\mathrm{KL}\left(\pi_{\rm old}(\cdot\mid s_t)\,\Vert\,\pi_{\rm new}(\cdot\mid s_t)\right)\right] \tag{1}
+$$
+
+## 3. Main Conclusion
+
+The trust-region target reads as a stable pre-registered threshold: it held when
+the algorithm changed and when the clip range changed. Both Results are
+synthetic toy readouts, so this describes these runs only.
+
+### 3.1 The target holds across algorithms
+
+PPO-clip stays inside the TRPO seed spread, with $\bar D$ below the target
+(RES-PLAN-001).
+
+### 3.2 The target holds across the clip range
+
+The eps3 sweep keeps $\bar D$ below the target too (RES-PLAN-002). It covers one
+clip range.
+
+## 4. Discussion and Future Work
+
+### 4.1 Consequences for existing methods
 
 The outcome supports keeping `DSN-0001` and `DSN-0002` decided and recording the
 next-arm outcome on the Blueprint (revision 3). `RSK-0001` stays open: a fixed
-clip range may still drift on longer runs, so the next cycle tests `QST-0003`.
+clip range may still drift on longer runs.
 
-## Open questions
+### 4.2 Open questions
 
-Does a fixed clip range drift from the trust region on longer runs?
+Does a fixed clip range drift from the trust region on longer runs? The next
+cycle tests this as `QST-0003`.
+
+## 5. Appendix
+
+Nothing to add.
+
+## 6. Changes
+
+- First version.
 ```
 
 ```bash
@@ -627,15 +664,15 @@ Then read it back:
 
 ```bash
 expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" \
-  --project ppo --lines 1:24
+  --project ppo --lines 1:10
 ```
 
 ```console
-$ expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" --project ppo --lines 1:24
+$ expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" --project ppo --lines 1:10
 {
   "doc_id": "DOC-0014",
   "file_key": "@docs/DOC-0014.md",
-  "text": "1: ---\n2: schema: 3\n3: type: research-analysis\n...\n22: ## Synthesis\n\n24: Both confirmed Results are synthetic toy readouts. RES-PLAN-001 kept PPO-clip",
+  "text": "1: ---\n2: schema: 3\n3: type: research-analysis\n...\n10: ## 1. Introduction\n...",
   "versionSeq": 2
 }
 ```

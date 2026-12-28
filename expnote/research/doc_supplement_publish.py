@@ -253,7 +253,6 @@ def _create_report(store, context, topic, spec, parent, slot, note=""):
         store,
         context,
         topic,
-        kind="report",
         slug=spec["slug"],
         title=spec["title"],
         raw=spec["_raw"],
@@ -291,14 +290,13 @@ def _sorted_entries(entries):
 
 
 def publish_new_with_supplements(
-    store, context, topic, *, kind, slug, title, raw, round_no=None, note="", specs=()
+    store, context, topic, *, slug, title, raw, round_no=None, note="", specs=()
 ):
     prepared = prepare_specs(store, specs)
     result = discussions.doc_new(
         store,
         context,
         topic,
-        kind=kind,
         slug=slug,
         title=title,
         raw=raw,

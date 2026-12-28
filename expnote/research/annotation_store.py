@@ -22,7 +22,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from expnote.db import now_iso
-from expnote.research import agent_products, attachments, doc_ids
+from expnote.research import agent_products, attachments, doc_ids, writing_rules
+from expnote.research.doc_kinds import RETIRED_DOC_KINDS
 from expnote.research.errors import ResearchError
 from expnote.research.methodology_names import KIND_NAMES
 from expnote.research.writeback import project_state_dir
@@ -248,7 +249,7 @@ BEGIN
 END;
 """
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 # What an annotation's category asks of the agent: `read` (the agent reads it),
 # `dispatch` (its body is work for the agent), `revise` (revise the document),
 # `note` (the user's own note, nothing is asked).
@@ -1468,6 +1469,7 @@ class AnnotationStore:
         _migrate_v27_to_v28(store, record_event=False)
         _migrate_v28_to_v29(store, record_event=False)
         _migrate_v29_to_v30(store, record_event=False)
+        _migrate_v30_to_v31(store, record_event=False)
         return store
 
     @classmethod
@@ -1567,6 +1569,7 @@ class AnnotationStore:
             _migrate_v27_to_v28(store, record_event=False)
             _migrate_v28_to_v29(store, record_event=False)
             _migrate_v29_to_v30(store, record_event=False)
+            _migrate_v30_to_v31(store, record_event=False)
         store.migrated = False
         version = int(store.meta_get("schema_version") or 1)
         while version < SCHEMA_VERSION:
@@ -5148,6 +5151,7 @@ def methodology_rows(store):
     for table in (
         *V13_TABLES, "plan_links", "blueprint_versions",
         "blueprint_comments", "blueprint_step_hints", "doc_attachments",
+        "writing_rules",
     ):
         if table not in tables or table in V13_SEEDED_TABLES:
             continue
@@ -6966,6 +6970,109 @@ def _migrate_v29_to_v30(store, *, record_event=True):
     return True
 
 
+def _migrate_v30_to_v31(store, *, record_event=True):
+    """The user's writing rules (`writing_rules`, a new, empty table), and one kind
+    of methodology document.
+
+    `discussion_docs.doc_kind` 'summary', 'report' and 'note' become 'document', and
+    a round may hold any number of them (`idx_one_summary_per_round` goes). Ids,
+    paths, numbers, versions and annotations stay; the event keeps each document's
+    old kind. The table is rebuilt as in v24, with its triggers verbatim."""
+    conn = store.conn
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        with _raw_transaction(conn):
+            if int(store.meta_get("schema_version") or 1) >= 31:
+                return False
+            conn.execute(writing_rules.TABLE_SQL)
+            marks = ",".join("?" for _ in RETIRED_DOC_KINDS)
+            old_kinds = dict(
+                conn.execute(
+                    "SELECT doc_id, doc_kind FROM discussion_docs "
+                    f"WHERE doc_kind IN ({marks}) ORDER BY doc_id",
+                    RETIRED_DOC_KINDS,
+                ).fetchall()
+            )
+            _one_methodology_kind(conn)
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise sqlite3.IntegrityError("migration foreign key check failed")
+            store.meta_set("schema_version", "31")
+            if record_event:
+                store.event(
+                    "store",
+                    "annotations",
+                    "migrate",
+                    {
+                        "schema_version": 30,
+                        **({"doc_kinds": old_kinds} if old_kinds else {}),
+                    },
+                    {"schema_version": 31},
+                )
+        return True
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+def _one_methodology_kind(conn):
+    """Rebuild `discussion_docs` with the kind `document` for the three old ones."""
+    ddl = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='discussion_docs'"
+    ).fetchone()[0]
+    if "'summary'" not in ddl:
+        return
+    ddl = _rebuilt_ddl(
+        ddl,
+        "discussion_docs",
+        r"CHECK\s*\(\s*doc_kind\s+IN\s*\([^)]*\)\s*\)",
+        "CHECK(doc_kind IN ('document','plan','evidence','result','analysis',"
+        "'runs_doc'))",
+    )
+    ddl, n = re.subn(
+        r"\(\s*doc_kind\s+IN\s*\(\s*'summary'\s*,\s*'report'\s*,\s*'note'\s*\)\s*\)",
+        "(doc_kind = 'document')",
+        ddl,
+    )
+    if n != 1:
+        raise sqlite3.IntegrityError("discussion_docs topic CHECK not found")
+    triggers = [
+        (name, sql)
+        for name, table, sql in conn.execute(
+            "SELECT name, tbl_name, sql FROM sqlite_master "
+            "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+        )
+        if table == "discussion_docs" or re.search(r"\bdiscussion_docs\b", sql, re.I)
+    ]
+    for name, _sql in triggers:
+        conn.execute(f"DROP TRIGGER {_quote_ident(name)}")
+    indexes = [
+        r[0]
+        for r in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL "
+            "AND tbl_name='discussion_docs' AND name!='idx_one_summary_per_round' "
+            "ORDER BY name"
+        )
+    ]
+    columns = ", ".join(
+        "CASE WHEN doc_kind IN ('summary','report','note') THEN 'document' "
+        "ELSE doc_kind END"
+        if name == "doc_kind"
+        else _quote_ident(name)
+        for name in (r[1] for r in conn.execute("PRAGMA table_info(discussion_docs)"))
+    )
+    conn.execute(ddl)
+    conn.execute(
+        f"INSERT INTO discussion_docs_v24 SELECT {columns} FROM discussion_docs"
+    )
+    conn.execute("DROP TABLE discussion_docs")
+    conn.execute("ALTER TABLE discussion_docs_v24 RENAME TO discussion_docs")
+    for statement in indexes:
+        conn.execute(statement)
+    for _name, statement in triggers:
+        conn.execute(statement)
+
+
 # ---- amendments (schema v30) ----------------------------------------------------
 
 
@@ -7185,4 +7292,5 @@ MIGRATIONS = {
     27: _migrate_v27_to_v28,
     28: _migrate_v28_to_v29,
     29: _migrate_v29_to_v30,
+    30: _migrate_v30_to_v31,
 }

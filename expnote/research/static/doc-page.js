@@ -226,9 +226,11 @@ export function hasUnsentInput(root, docEl) {
 function detailsIsOpen(el) {
   return el?.open === true || Boolean(el?.hasAttribute?.('open'));
 }
-// Stable <details> key: owning card/slot id + class + ordinal within that
-// scope, falling back to class + summary text + ordinal.
+// Stable <details> key: its own id, else owning card/slot id + class + ordinal
+// within that scope, falling back to class + summary text + ordinal.
 function detailsStateKey(el, counts) {
+  const id = el?.getAttribute?.('id');
+  if (id) return `#${id}`;
   const anc = el?.closest?.('[data-decision-slot]');
   const scope = cardKeyOf(el) || anc?.getAttribute?.('data-decision-slot') || null;
   const cls = String(el?.getAttribute?.('class') || '').trim().replace(/\s+/g, ' ');
@@ -1298,6 +1300,8 @@ export const withAnnotations = (Base) => class AnnotatablePage extends Base {
   labelFor(ann, env) { return ann.label || ann.id; } // eslint-disable-line no-unused-vars
   annotatorHrefFor(ref, env) { return null; } // eslint-disable-line no-unused-vars
   annotatorWrite(ann, action, env) { return makeWrite(this.ctx, this.followupWriteBase()); } // eslint-disable-line no-unused-vars
+  // The project whose writing rules a comment here can join; null offers none.
+  ruleProject() { return null; }
   recordVersionPath(env) { return 'versions'; } // eslint-disable-line no-unused-vars
   recordVersionBody(env) {
     const ann = this.annotationOf(env);
@@ -1348,7 +1352,9 @@ export const withAnnotations = (Base) => class AnnotatablePage extends Base {
   }
   // What differs per page: the declaration, routes, hrefs, labels and writes.
   annotatorAdapter(env) {
+    const project = this.ruleProject();
     return {
+      addRule: project ? (ann, text) => makeWrite(this.ctx, `/projects/${enc(project)}`)('writing-rules', { text, annotation: ann.id }) : null,
       annotations: this.annotationsDeclared(),
       labelFor: (ann) => this.labelFor(ann, env),
       hrefFor: (ref) => this.annotatorHrefFor(ref, env),
@@ -1406,6 +1412,9 @@ export const withAnnotations = (Base) => class AnnotatablePage extends Base {
     const row = this.resolveAnnotation(ref, env);
     const el = findById(this.node, row?.id ?? ref);
     if (!el) return null;
+    // A card of an earlier version sits in a folded group: open it first.
+    const group = qsaAll(this.node, '.annotation-earlier').find(g => g.contains(el));
+    if (group) { try { group.open = true; } catch { /* headless */ } group.setAttribute?.('open', ''); }
     // A deep link lands expanded: open the card's folded thread (the
     // replies on an ordinary card, the whole segment on an ask card)
     // and let the annotator's toggle handler record + announce it.
@@ -1437,6 +1446,8 @@ export const withAnnotations = (Base) => class AnnotatablePage extends Base {
     setTimeout(() => card.classList?.remove('annotation-card-flash'), 1400);
     return card;
   }
+  // Override point: the node the annotation panel is mounted in.
+  annotationHost() { return this._reader; }
   mount(env, content, token) {
     const generation = token ?? this.generation;
     // The tree may still be detached when this runs: first loads mount
@@ -1464,7 +1475,7 @@ export const withAnnotations = (Base) => class AnnotatablePage extends Base {
       }
       const data = this.annotatorData(env);
       data.annotations = this.followedAnnotations(env, content, data.annotations);
-      const panel = annotate(content, data, this.makeWrite(), (opts) => this.annotatorReload(opts), this.readonlyOf(env), this._reader, (m, o) => this.notify(m, o), this.annotatorAdapter(env));
+      const panel = annotate(content, data, this.makeWrite(), (opts) => this.annotatorReload(opts), this.readonlyOf(env), this.annotationHost(), (m, o) => this.notify(m, o), this.annotatorAdapter(env));
       this.annotatorPanel = panel;
       const pendingDetails = this._pendingDetailsState;
       this._pendingDetailsState = null;

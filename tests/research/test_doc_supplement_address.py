@@ -31,10 +31,10 @@ CHILD_B = "DOC-0004"
 def seeded():
     store = AnnotationStore.memory()
     docs = [
-        (PARENT, "report", "parent", "sha1"),
-        (CHILD, "report", "child", "sha2"),
-        (OTHER, "report", "other", "sha3"),
-        (CHILD_B, "report", "child-b", "sha4"),
+        (PARENT, "document", "parent", "sha1"),
+        (CHILD, "document", "child", "sha2"),
+        (OTHER, "document", "other", "sha3"),
+        (CHILD_B, "document", "child-b", "sha4"),
     ]
     with store.transaction():
         store.create_round("round", title="Round")

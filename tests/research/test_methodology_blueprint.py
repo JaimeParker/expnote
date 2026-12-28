@@ -111,7 +111,7 @@ def make_doc(store):
             "INSERT INTO discussion_docs(doc_id, topic_id, doc_kind, slug, title, "
             "file_key, seq, sub_seq, disk_sha256, current_version_seq, "
             "current_sha256, created_at, updated_at) VALUES('DOC-9001', 'toy', "
-            "'report', 'invented-doc', 'Invented doc', 'toy/01_invented.md', 91, "
+            "'document', 'invented-doc', 'Invented doc', 'toy/01_invented.md', 91, "
             "0, ?, 1, ?, ?, ?)",
             (sha, sha, AT, AT),
         )
@@ -399,7 +399,7 @@ def step_by_key(payload):
 
 def test_memory_store_is_v22_with_all_blueprint_tables():
     with AnnotationStore.memory() as store:
-        assert store.meta_get("schema_version") == "30"
+        assert store.meta_get("schema_version") == "31"
         tables = {
             r[0]
             for r in store.conn.execute(

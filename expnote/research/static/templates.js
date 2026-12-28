@@ -7,8 +7,10 @@ const TITLES = {
   ev: () => t("core.templates.title.ev"),
   appendix: () => t("core.templates.title.appendix"),
   res: () => t("core.templates.title.res"),
+  analysis: () => t("core.templates.title.analysis"),
+  methodology: () => t("core.templates.title.methodology"),
 };
-const TITLE_KEYS = { plan: "core.templates.title.plan", exec: "core.templates.title.exec", ev: "core.templates.title.ev", appendix: "core.templates.title.appendix", res: "core.templates.title.res" };
+const TITLE_KEYS = { plan: "core.templates.title.plan", exec: "core.templates.title.exec", ev: "core.templates.title.ev", appendix: "core.templates.title.appendix", res: "core.templates.title.res", analysis: "core.templates.title.analysis", methodology: "core.templates.title.methodology" };
 const SCOPE_KEYS = { project: "core.templates.scope.project", global: "core.templates.scope.global" };
 const SCOPES = {
   project: () => t("core.templates.scope.project"),

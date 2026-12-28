@@ -60,21 +60,35 @@ def test_rail_and_annotations_stack_beside_the_document_after_one_handle():
     css = rules(TWO_UP)
     reader = css[READER]
     assert columns(reader) == [FLOOR, "12px", SIDE]
-    assert "grid-template-rows: auto 1fr" in reader
-    # The handle track replaces the column gap; the rail and panel keep their row gap.
-    assert "column-gap: 0" in reader and "row-gap: 1.5rem" in reader
+    # The handle track replaces the column gap.
+    assert "column-gap: 0" in reader
     main = css[f"{READER} > .discussion-main"]
-    assert "grid-column: 1" in main and "grid-row: 1 / span 2" in main
+    assert "grid-column: 1" in main and "grid-row: 1;" in main
     handle = css[f"{READER} > .reader-resize-handle.is-annotations"]
-    assert "grid-column: 2" in handle and "grid-row: 1 / span 2" in handle
-    rail = css[f"{READER} > .rail"]
-    assert "grid-column: 3" in rail and "grid-row: 1;" in rail
-    panel = css[f"{READER} > .annotation-panel"]
-    assert "grid-column: 3" in panel and "grid-row: 2" in panel
-    # Both stick in one column: the panel must stick below the tallest rail.
-    assert "max-height: 55dvh" in rail
-    assert "top: calc(var(--bar-h) + 32px + 55dvh)" in panel
-    assert "max-height: calc(45dvh - var(--bar-h) - 88px)" in panel
+    assert "grid-column: 2" in handle and "grid-row: 1;" in handle
+    side = css[f"{READER} > .plan-side"]
+    assert "grid-column: 3" in side and "grid-row: 1;" in side
+
+
+def test_rail_and_annotations_share_the_height_of_one_sticky_column():
+    # Neither has a slice of its own: a short rail leaves no gap over the
+    # annotations, and the annotations reach the bottom of the viewport.
+    css = rules(TWO_UP)
+    side = css[f"{READER} > .plan-side"]
+    assert "position: sticky" in side
+    # A definite height: with a max-height the rows would not share it.
+    assert " height: calc(100dvh - var(--bar-h) - 32px)" in side
+    assert "grid-auto-rows: minmax(0, max-content)" in side
+    for panel in (".rail", ".annotation-panel"):
+        body = css[f".plan-side > {panel}"]
+        assert "position: static" in body and "max-height: none" in body, panel
+        assert "overflow-y: auto" in body and "min-height: 0" in body, panel
+
+
+def test_below_two_columns_the_rail_leads_and_the_annotations_follow():
+    narrow = rules("(max-width: 1099.98px)")
+    assert "display: contents" in narrow[".plan-side"]
+    assert "order: -1" in narrow[".plan-side > .rail"]
 
 
 def test_wide_is_outline_two_handles_body_and_one_right_column():
@@ -91,31 +105,28 @@ def test_wide_is_outline_two_handles_body_and_one_right_column():
         (".reader-resize-handle.is-outline", 2),
         (".discussion-main", 3),
         (".reader-resize-handle.is-annotations", 4),
-        (".rail", 5),
-        (".annotation-panel", 5),
+        (".plan-side", 5),
     ):
         assert f"grid-column: {column}" in wide[f"{READER} > {cell}"], cell
     for cell in (".outline-side", ".reader-resize-handle.is-outline"):
-        assert "grid-row: 1 / span 2" in wide[f"{READER} > {cell}"], cell
+        assert "grid-row: 1;" in wide[f"{READER} > {cell}"], cell
     # The side outline and its toggle stay; the fold stays hidden.
     assert "display" not in wide[f"{READER} > .doc-outline-toggle"]
     assert ".plan-page .doc-reader .outline-fold" not in wide
 
 
-def test_wide_toggle_row_sits_above_the_columns_and_the_handles_span_both_rows():
+def test_wide_toggle_row_sits_above_the_columns_of_the_reader():
     # Explicit rows: without its own row the toggle auto-places below them all.
     wide = rules(WIDE)
     shown = f"{READER}:has(> .doc-outline-toggle)"
-    assert "grid-template-rows: auto auto 1fr" in wide[shown]
     assert "grid-row: 1;" in wide[f"{READER} > .doc-outline-toggle"]
-    for cell, row in (
-        (".outline-side", "2 / span 2"),
-        (".reader-resize-handle", "2 / span 2"),
-        (".discussion-main", "2 / span 2"),
-        (".rail", "2;"),
-        (".annotation-panel", "3;"),
+    for cell in (
+        ".outline-side",
+        ".reader-resize-handle",
+        ".discussion-main",
+        ".plan-side",
     ):
-        assert f"grid-row: {row}" in wide[f"{shown} > {cell}"], cell
+        assert "grid-row: 2;" in wide[f"{shown} > {cell}"], cell
 
 
 def test_wide_without_outline_is_body_handle_and_right_column():
@@ -127,8 +138,7 @@ def test_wide_without_outline_is_body_handle_and_right_column():
         assert (
             "grid-column: 2" in wide[f"{reader} > .reader-resize-handle.is-annotations"]
         )
-        assert "grid-column: 3" in wide[f"{reader} > .rail"]
-        assert "grid-column: 3" in wide[f"{reader} > .annotation-panel"]
+        assert "grid-column: 3" in wide[f"{reader} > .plan-side"]
 
 
 def test_plan_templates_follow_the_shared_resizable_rules():

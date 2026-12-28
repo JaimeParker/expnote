@@ -109,6 +109,8 @@ function planEnv(over = {}) {
   assert.equal(planTitle.getAttribute('class'), 'plan-h1');
   assert.deepEqual(planTitle.byTag('span').map(el => el.getAttribute('class')), ['tick', 'pid', 'ptitle']);
   assert.equal(page.node.byClass('rail').length, 1, 'context rail mounted');
+  const side = page.node.byClass('plan-side')[0];
+  assert.deepEqual(['rail', 'annotation-panel'].map(cls => side.byClass(cls).length), [1, 1], 'the rail and the annotations share one column');
   assertFilesInMain(page.node, 'plan');
   assert.equal(page.node.byClass('review-reader').length, 0, 'a plan reads outside the image-review shell');
   // Unrecorded current: selector entry selected, record button offered.

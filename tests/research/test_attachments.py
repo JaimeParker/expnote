@@ -624,7 +624,7 @@ def test_the_migration_adds_an_empty_table_and_changes_no_row(old):
         assert attachments.page_files(view, old["ev"]) == {}
     assert _files(old["ev"]) == {}
     with AnnotationStore.open(PID) as store:
-        assert store.meta_get("schema_version") == "30"
+        assert store.meta_get("schema_version") == "31"
         assert not store.conn.execute("SELECT * FROM doc_attachments").fetchall()
     assert rows() == before
     kept = sqlite3.connect(path.with_name(path.name + ".v28.bak"))

@@ -21,6 +21,7 @@ from expnote.research import (
     annotation_export,
     attachments,
     doc_ids,
+    doc_supplements,
 )
 from expnote.research.annotation_store import (
     AnnotationStore,
@@ -31,7 +32,11 @@ from expnote.research.annotation_store import (
     version_choice_required,
     version_fact,
 )
-from expnote.research.doc_kinds import DISCUSSION_DOC_KINDS, OVERVIEW_DOC_KINDS
+from expnote.research.doc_kinds import (
+    DISCUSSION_DOC_KINDS,
+    METHODOLOGY_DOC,
+    OVERVIEW_DOC_KINDS,
+)
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.reanchor import source_lines
@@ -1172,7 +1177,7 @@ def publish(
                 or (
                     kind == "summary"
                     and d["topic_id"] == round_id
-                    and d["doc_kind"] == "summary"
+                    and d["slug"] == slug
                 )
             ),
             None,
@@ -1208,7 +1213,7 @@ def publish(
                 or (
                     kind == "summary"
                     and d["topic_id"] == round_id
-                    and d["doc_kind"] == "summary"
+                    and d["slug"] == slug
                 )
             ),
             None,
@@ -1225,7 +1230,7 @@ def publish(
                 summaries = [
                     d
                     for d in docs
-                    if d["topic_id"] == round_id and d["doc_kind"] == "summary"
+                    if d["topic_id"] == round_id and d["slug"] == slug
                 ]
                 if summaries:
                     doc_id = summaries[0]["doc_id"]
@@ -1246,8 +1251,8 @@ def publish(
             if doc_id:
                 old = store.get("discussion_docs", doc_id)
                 doc_id = old["doc_id"]
-                if old["topic_id"] != round_id or old["doc_kind"] != kind:
-                    raise conflict("document round or kind does not match")
+                if old["topic_id"] != round_id or not _is_discussion_doc(old):
+                    raise conflict("document round does not match")
                 if expected_version != old["current_sha256"]:
                     raise conflict("expected document SHA is required and must match")
                 # The same text as the current one is a no-op, as in
@@ -1308,7 +1313,7 @@ def publish(
                 doc = store.create_doc(
                     doc_id,
                     round_id=round_id,
-                    doc_kind=kind,
+                    doc_kind=METHODOLOGY_DOC,
                     slug=slug,
                     title=title,
                     file_key=file_key(context.resolved, path),
@@ -1778,51 +1783,6 @@ def health(context):
                     "--apply)",
                 )
             )
-        for round_row in store.rows("discussion_rounds"):
-            summaries = [
-                d
-                for d in docs
-                if d["topic_id"] == round_row["topic_id"]
-                and d["round_no"] == round_row["round_no"]
-                and d["doc_kind"] == "summary"
-            ]
-            if len(summaries) > 1:
-                findings.append(
-                    (
-                        "DISCUSS_DUPLICATE_SUMMARY",
-                        round_row["topic_id"],
-                        "round has multiple summaries",
-                    )
-                )
-        from expnote.research import discuss_records as records
-
-        open_rounds = {
-            (r["topic_id"], r["round_no"])
-            for r in store.rows("discussion_rounds")
-            if r["status"] == "open"
-        }
-        required = None
-        for doc in docs:
-            if doc["doc_kind"] != "summary" or (
-                doc["topic_id"],
-                doc["round_no"],
-            ) not in open_rounds:
-                continue
-            required = required or records.required_sections(context)
-            result = records.check_summary(
-                doc_text(store, doc["current_sha256"], context.entry.id), required
-            )
-            if not result["ok"]:
-                findings.append(
-                    (
-                        "DISCUSS_SUMMARY_SECTIONS",
-                        doc["file_key"],
-                        "missing: "
-                        + ", ".join(result["missing"] + result["notTopLevel"])
-                        + ("; out of order: " + ", ".join(result["outOfOrder"])
-                           if result["outOfOrder"] else ""),
-                    )
-                )
         tracked = {file_path(context.resolved, d["file_key"]).resolve() for d in docs}
         # An external root is usually a repository with other material: only
         # Markdown inside tracked topic folders is checked there.
@@ -2229,7 +2189,6 @@ def show_document(store, context, doc_id, *, version=None, lines=None):
     if doc_ids.is_slot_address(doc_id):
         # A supplement alias (`DOC-0047/S01`): the slot's pinned child --
         # `version`, when given, is the parent version that pins it.
-        from expnote.research import doc_supplements
 
         doc_id, version = doc_supplements.resolve(
             store, doc_id, parent_version=version
@@ -2518,6 +2477,7 @@ def round_list(store, topic):
 
     flags = review_flags(store)
     delegated = delegated_flags(store)
+    owned = doc_supplements.owned_ids(store)
     docs = [
         d
         for d in store.rows("discussion_docs")
@@ -2571,7 +2531,11 @@ def round_list(store, topic):
                 openedAt=r["opened_at"],
                 closedAt=r["closed_at"],
                 documents=[
-                    dict(label=seq_label(d), kind=d["doc_kind"], path=d["file_key"])
+                    dict(
+                        label=seq_label(d),
+                        kind=doc_supplements.shown_kind(d, owned),
+                        path=d["file_key"],
+                    )
                     for d in sorted(docs, key=seq_key)
                     if d["round_no"] == r["round_no"]
                 ],
@@ -3735,9 +3699,8 @@ def publish_paths(
     allow_no_author_block=False,
     force_unread=False,
     note="",
-    as_note=False,
     append=None,
-    allow_summary_append=False,
+    allow_append=False,
     *,
     title=None,
     round_no=None,
@@ -3776,7 +3739,6 @@ def publish_paths(
     from pathlib import Path
 
     from expnote.db import now_iso
-    from expnote.research import discuss_records as records
 
     if source and append:
         raise ResearchError(
@@ -3819,15 +3781,7 @@ def publish_paths(
         if d["topic_id"] == topic and d["doc_kind"] in DISCUSSION_DOC_KINDS
     ]
     taken_seqs = {seq_key(d) for d in existing_docs}
-    round_summary = next(
-        (
-            d
-            for d in existing_docs
-            if d["doc_kind"] == "summary" and d["round_no"] == current["round_no"]
-        ),
-        None,
-    )
-    has_summary = round_summary is not None
+    owned = doc_supplements.owned_ids(store)
     source_bytes = _input_bytes(source)
     append_bytes = _input_bytes(append)
     if append_bytes is not None and not append_bytes.strip():
@@ -3838,7 +3792,7 @@ def publish_paths(
         raise ResearchError(
             "USAGE_BAD_OPTION", "--append takes exactly one tracked path", exit_code=2
         )
-    summary_warnings = []
+    held_warnings = []
 
     # Phase 1: validate and plan every path before writing to the store.
     planned = []
@@ -3886,15 +3840,15 @@ def publish_paths(
                     f"--append needs a tracked document: {value}",
                     exit_code=3,
                 )
-            if old["doc_kind"] == "summary" and not allow_summary_append:
+            if old["doc_id"] not in owned and not allow_append:
                 raise ResearchError(
                     "CONFLICT",
-                    f"{old['file_key']} is a summary: revise it as a new "
+                    f"{old['file_key']} is a main document: revise it as a new "
                     "version instead of appending a correction note",
                     exit_code=5,
-                    remediation=f"write the revised summary to a file and run "
+                    remediation=f"write the revised text to a file and run "
                     f"expnote methodology doc publish {old['doc_id']} --from "
-                    "<file> --apply (--allow-summary-append overrides this rule)",
+                    "<file> --apply (--allow-append overrides this rule)",
                 )
             current_text = doc_text(store, old["current_sha256"], context.entry.id)
             raw = attachments.FileBytes.of(
@@ -3932,13 +3886,6 @@ def publish_paths(
             meta.get(k) for k in ("model", "dispatcher", "date", "author_status")
         ):
             raise conflict("author block required")
-        kind = (
-            "report"
-            if path.parent.name == "reports"
-            else "note"
-            if as_note
-            else "summary"
-        )
         provenance = dict(
             author_model=meta.get("model"),
             dispatcher=meta.get("dispatcher"),
@@ -3978,35 +3925,13 @@ def publish_paths(
                     remediation="rename the new file to a free number "
                     "(for a report between two numbers use NN-M_slug.md)",
                 )
-            if kind == "summary" and has_summary:
-                holder = round_summary["file_key"] if round_summary else "a summary"
-                raise ResearchError(
-                    "CONFLICT",
-                    f"round {current['round_no']} already has its summary "
-                    f"{holder}; a round has exactly one summary",
-                    exit_code=5,
-                    remediation=f"publish the revision as a new version: expnote "
-                    f"methodology publish {holder} --from <new-file> --apply; or "
-                    "close the round first (the user's word is needed) and publish "
-                    "the next summary in the next round",
-                )
             taken_seqs.add(seq_key(meta))
-            if kind == "summary":
-                has_summary = True
-        if kind == "summary" or (old and old["doc_kind"] == "summary"):
-            summary_warnings += records.summary_warnings(
-                records.check_summary(
-                    raw.decode("utf-8"), records.required_sections(context)
-                ),
-                path.name,
-            )
         planned.append(
             dict(
                 path=path,
                 raw=raw,
                 disk_bytes=disk_bytes,
                 meta=meta,
-                kind=kind,
                 old=old,
                 provenance=provenance,
                 unchanged=unchanged,
@@ -4057,7 +3982,7 @@ def publish_paths(
             doc = dict(
                 doc_id=doc_id or store.allocate_doc_id(),
                 topic_id=topic,
-                doc_kind=item["kind"],
+                doc_kind=METHODOLOGY_DOC,
                 slug=meta["slug"],
                 title=meta["title"],
                 file_key=file_key(context.resolved, path),
@@ -4089,7 +4014,7 @@ def publish_paths(
         )
         attached += done.get("attachments", [])
         collisions += done.get("nameCollisions", [])
-        summary_warnings += done.get("_warnings", [])
+        held_warnings += done.get("_warnings", [])
 
     return {
         "documents": results,
@@ -4107,11 +4032,8 @@ def publish_paths(
             if switched
             else []
         )
-        + summary_warnings,
+        + held_warnings,
     }
-
-
-DOC_KINDS = DISCUSSION_DOC_KINDS
 
 
 def _one_document(result):
@@ -4130,22 +4052,15 @@ def _one_document(result):
 
 
 def doc_new(
-    store, context, topic, *, kind, slug, title, raw, round_no=None, note="",
-    doc_id=None,
+    store, context, topic, *, slug, title, raw, round_no=None, note="", doc_id=None
 ):
-    """A new document of `topic` from `raw` (`methodology doc new`), stored under
-    the next DOC number, or under `doc_id` (a supplement's, made from its parent's).
+    """A new document of `topic` from `raw` (`methodology doc new`): a main document
+    under the next DOC number, or a supplement under `doc_id`, made from its parent's.
 
     Its number is the topic's next free one; its path (`file_key`, where
-    `doc export` writes it) follows the naming rule: `reports/NN_slug.md`
-    for a report, `NN_slug.md` otherwise. No file is written there.
+    `doc export` writes it) is `NN_slug.md`, or `supplements/NN_slug.md` for a
+    supplement. No file is written there.
     """
-    if kind not in DOC_KINDS:
-        raise ResearchError(
-            "USAGE_BAD_OPTION",
-            f"--kind is one of {', '.join(DOC_KINDS)}, not {kind!r}",
-            exit_code=2,
-        )
     safe_slug(slug)
     if not str(title or "").strip():
         raise ResearchError("USAGE_EMPTY_TEXT", "--title is empty", exit_code=2)
@@ -4163,10 +4078,9 @@ def doc_new(
         store,
         context,
         topic,
-        [f"reports/{name}" if kind == "report" else name],
+        [f"supplements/{name}" if doc_id else name],
         raw,
         note=note,
-        as_note=kind == "note",
         title=title.strip(),
         round_no=round_no,
         new_only=True,
@@ -4773,7 +4687,7 @@ def find(store, context, topic, terms, include_versions=False):
                 if heading:
                     headings = headings[: len(heading[1]) - 1] + [heading[2]]
                 add(
-                    f"{doc['doc_kind']}-section",
+                    "document-section",
                     line,
                     docId=doc["doc_id"],
                     versionSeq=version["version_seq"],
@@ -5090,11 +5004,15 @@ def plan_import(store, context, source, topic, title=None, mapping=None):
     )
     # A newly created topic's automatic initial round is replaced at apply time.
     rounds = []
+    stored_rounds = {
+        r["round_no"] for r in store.rows("discussion_rounds") if r["topic_id"] == topic
+    }
     tops = [d for d in documents if "/" not in d["path"]]
     for doc in tops:
         if doc["kind"] == "summary":
             number = doc["round_no"] or offset + len(rounds) + 1
-            rounds.append(dict(round_no=number, mode="documents", status="closed"))
+            if number not in stored_rounds:
+                rounds.append(dict(round_no=number, mode="documents", status="closed"))
             doc["round_no"] = number
             doc["rule"] = doc["rule"] or "top_level"
         elif doc["round_no"] is None:
@@ -5129,20 +5047,13 @@ def plan_import(store, context, source, topic, title=None, mapping=None):
                 if following
                 else "last_round"
             )
-    known = {r["round_no"] for r in rounds} | {
-        r["round_no"] for r in store.rows("discussion_rounds") if r["topic_id"] == topic
-    }
-    summary_rounds = {d["round_no"] for d in existing if d["doc_kind"] == "summary"}
+    known = {r["round_no"] for r in rounds} | stored_rounds
     for doc in documents:
         if (
             doc["kind"] not in ("summary", "report", "note")
             or doc["round_no"] not in known
         ):
             raise conflict(f"{doc['path']}: invalid kind or round")
-        if doc["kind"] == "summary":
-            if doc["round_no"] in summary_rounds:
-                raise conflict("duplicate summary in round")
-            summary_rounds.add(doc["round_no"])
     if len({r["round_no"] for r in rounds}) != len(rounds):
         raise conflict("duplicate planned round")
     return dict(
@@ -5302,7 +5213,7 @@ def apply_import(store, context, plan, created):
         doc = dict(
             doc_id=store.allocate_doc_id(),
             topic_id=topic,
-            doc_kind=entry["kind"],
+            doc_kind=METHODOLOGY_DOC,
             slug=author["slug"],
             title=author["title"],
             file_key=file_key(context.resolved, path),
@@ -6604,8 +6515,10 @@ def methodology_adopted(store):
     return adopt.adopted(store)
 
 
-def promote_plan(context, store, topic, round_no):
-    """What `discuss promote` copies into the vault for a closed round."""
+def promote_plan(context, store, topic, round_no, docs=None):
+    """What `discuss promote` copies into the vault for a closed round: its main
+    document, or those `docs` names (ids; needed when it has several), and the
+    project's records."""
     from expnote.research import discuss_records as records
 
     store.get("discussion_topics", topic)
@@ -6627,42 +6540,57 @@ def promote_plan(context, store, topic, round_no):
     if round_row["status"] != "closed":
         raise ResearchError(
             "CONFLICT",
-            f"round {round_no} of {topic} is open; only a closed round's summary "
-            "can be promoted",
+            f"round {round_no} of {topic} is open; only a closed round's "
+            "documents can be promoted",
             exit_code=5,
             remediation="the user closes the round first (Web UI or their words)",
         )
-    summary = next(
-        (
-            d
-            for d in store.rows("discussion_docs")
-            if d["topic_id"] == topic
-            and d["round_no"] == round_no
-            and d["doc_kind"] == "summary"
-        ),
-        None,
-    )
-    if summary is None:
+    owned = doc_supplements.owned_ids(store)
+    main = {
+        d["doc_id"]: d
+        for d in sorted(
+            (
+                d
+                for d in store.rows("discussion_docs")
+                if d["topic_id"] == topic
+                and d["round_no"] == round_no
+                and d["doc_id"] not in owned
+            ),
+            key=seq_key,
+        )
+    }
+    if not main:
         raise ResearchError(
             "ADDRESS_NOT_FOUND",
-            f"round {round_no} of {topic} has no summary to promote",
+            f"round {round_no} of {topic} has no main document to promote",
             exit_code=3,
-            remediation="only a documents round with a summary can be promoted",
+            remediation="only a round with a main document can be promoted",
         )
+    if docs is None and len(main) > 1:
+        raise ResearchError(
+            "USAGE_MISSING_OPTION",
+            f"round {round_no} of {topic} has {len(main)} main documents; "
+            "name the ones to copy",
+            exit_code=2,
+            remediation="--doc <DOC>, repeatable; the round's main documents: "
+            + "; ".join(f"{k} {d['title']}" for k, d in main.items()),
+        )
+    if docs is not None:
+        wanted = [store.get("discussion_docs", d)["doc_id"] for d in docs]
+        if other := [d for d in wanted if d not in main]:
+            raise ResearchError(
+                "ADDRESS_NOT_FOUND",
+                f"not a main document of round {round_no}: {', '.join(other)}",
+                exit_code=3,
+                remediation=f"its main documents: {', '.join(main)}",
+            )
+        if not wanted:
+            raise ResearchError(
+                "USAGE_MISSING_OPTION", "name a document to promote", exit_code=2
+            )
+        main = {k: d for k, d in main.items() if k in wanted}
     root = document_dir(context.resolved, context.profile, "discuss")
     target_dir = context.resolved.project_dir / SETTLED_FOLDER
-    version = next(
-        v
-        for v in store.rows("doc_versions")
-        if v["doc_id"] == summary["doc_id"]
-        and v["version_seq"] == summary["current_version_seq"]
-    )
-    source = file_path(context.resolved, summary["file_key"])
-    rel = (
-        source.relative_to(root).as_posix()
-        if source.is_relative_to(root)
-        else summary["file_key"]
-    )
     today = _now_date()
 
     def header(label, detail):
@@ -6672,23 +6600,37 @@ def promote_plan(context, store, topic, round_no):
             "is not updated.\n\n"
         )
 
-    copies = [
-        dict(
-            target=target_dir / topic / source.name,
-            source=rel,
-            data=(
-                header(
-                    rel,
-                    f"version {summary['current_version_seq']} of "
-                    f"{version['created_at'][:10]}, round {round_no}, promoted "
-                    f"{today}",
-                )
-                + _vault_safe(
-                    doc_text(store, summary["current_sha256"], context.entry.id)
-                )
-            ).encode("utf-8"),
+    copies = []
+    for doc in main.values():
+        version = next(
+            v
+            for v in store.rows("doc_versions")
+            if v["doc_id"] == doc["doc_id"]
+            and v["version_seq"] == doc["current_version_seq"]
         )
-    ]
+        source = file_path(context.resolved, doc["file_key"])
+        rel = (
+            source.relative_to(root).as_posix()
+            if source.is_relative_to(root)
+            else doc["file_key"]
+        )
+        copies.append(
+            dict(
+                target=target_dir / topic / source.name,
+                source=rel,
+                data=(
+                    header(
+                        rel,
+                        f"version {doc['current_version_seq']} of "
+                        f"{version['created_at'][:10]}, round {round_no}, promoted "
+                        f"{today}",
+                    )
+                    + _vault_safe(
+                        doc_text(store, doc["current_sha256"], context.entry.id)
+                    )
+                ).encode("utf-8"),
+            )
+        )
     record_builders = (
         {}
         if methodology_adopted(store)

@@ -179,6 +179,7 @@ const provenance=doc=>{const p=doc.provenance||{};return [p.author_model||p.auth
 // One line naming a decision: its summary, or the first line of its question (cut at 120
 // characters) when it has none or the server sends no summary.
 const firstLine=text=>{const line=String(text||'').split('\n').map(x=>x.trim()).find(Boolean)||'';return line.length>120?line.slice(0,119)+'…':line;};
+const isSupplement = doc => doc.role === 'supplement';
 export const decisionLine=dq=>dq.summary?mdInline(dq.summaryHtml,dq.summary):h('span',null,mathNodes(firstLine(dq.question)));
 const sectionLabel=t=>t?`${t.label}${t.section?` §${t.section}`:''}`:'';
 // A decision in full: question, thread, options with descriptions, free-text answer and
@@ -376,6 +377,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
   // Written by placeCards() while a render is staged.
   static stagedFields = ['_headings', '_decisionCards', '_recordSlots', '_decisionError', '_flashSlot'];
   static docKind = 'methodology';
+  ruleProject() { return this.ctx.project; }
   static legacyOutlineStoreKey = 'expnote.research.discuss.doc.outlineHidden';
   // Draggable outline/main/annotations columns, shared across documents.
   static readerResize = {...DOCUMENT_READER_RESIZE, storeKey: 'methodology.readerWidths'};
@@ -418,7 +420,7 @@ export class MethodologyDocPage extends AnnotatableDocPage {
       pageHead({
         crumbs: [{label: t('disc.crumb.methodology'), href: baseHref}, {label: d.round_id, href: discussionHref(this.ctx.project, 'discuss', d.round_id)}, {label: d.title}],
         title: d.title,
-        chips: [liveChip({summary: 'disc.doc.kindSummary', report: 'disc.doc.kindReport', note: 'disc.doc.kindNote'}[d.doc_kind] || '', 'muted', null) || chip(d.doc_kind), chip(`v${d.versionSeq}`, 'info'), supplementAliasChip(resolveSupplementSource(d, this.ctx.params))],
+        chips: [liveChip(d.role === 'supplement' ? 'disc.doc.supplement' : 'disc.doc.main', 'muted'), chip(`v${d.versionSeq}`, 'info'), supplementAliasChip(resolveSupplementSource(d, this.ctx.params))],
       }),
       h('div', {class: 'discuss-document-toolbar'},
         h('span', {class: 'meta-line'}, provenance(d)),
@@ -798,6 +800,26 @@ export async function discussionsPage(ctx) {
           ),
         );
       };
+      // The user copies a closed round's main document into the vault, or the ones
+      // checked when it has several. A document only revised in the round is another's.
+      const promoteForm = r => {
+        const main = (r.docs || []).filter(doc => doc.round_no === r.round_no);
+        if (!main.length) return null;
+        const boxes = main.map(() => h('input', {type:'checkbox'}));
+        const send = () => {
+          const docs = main.filter((_, i) => main.length === 1 || boxes[i].checked).map(doc => doc.doc_id);
+          if (!docs.length) return null;
+          if (typeof window.confirm === 'function' && !window.confirm(t('disc.round.promoteConfirm',{round:r.round_no, count:docs.length}))) return null;
+          return act(`topics/${enc(ctx.arg)}/rounds/${r.round_no}/promote`, {docs}, t('disc.round.promoteToast',{round:r.round_no}));
+        };
+        const button = () => bindText(bind(h('button', {type:'button', class:'btn small ghost', 'data-act':'promote', onclick:send}),'title',()=>t('disc.round.promoteTitle')),'disc.round.promote');
+        if (main.length === 1) return button();
+        return h('details', {class:'discuss-close-round discuss-promote'},
+          bindText(h('summary', {class:'btn small ghost'}),'disc.round.promoteChoose'),
+          h('div', {class:'discuss-close-round-pop'},
+            main.map((doc, i) => h('label', null, boxes[i], ' ', mathNodes(doc.title || doc.doc_id))),
+            button()));
+      };
       const roundCard = r => h('section', {class:`discuss-round-card is-${r.status}`, 'data-round':String(r.round_no)},
         h('header', {class:'discuss-round-head'},
           h('h3', {class:'num'}, `#${r.round_no}`),
@@ -808,20 +830,11 @@ export async function discussionsPage(ctx) {
         r.open_note ? h('div', {class:'discuss-round-note'}, liveLabel('disc.round.topicLabel'), mdBlock(r.openNoteHtml,r.open_note)) : null,
         r.close_note ? mdBlock(r.closeNoteHtml,r.close_note,'discuss-round-note') : null,
         closeWordsView(r.closeWords),
-        // A round names its documents by number; the titles are listed once, in Documents.
+        // A round names its main documents by number; the titles are listed once, in Documents.
         (r.docs || []).length
-          ? h('div', {class:'discuss-round-docs'}, (r.docs || []).map(doc => h('a', {class:'discuss-round-doc-item num', href:documentHref(ctx.project,doc), title:doc.title || '', 'data-kind':doc.doc_kind || ''}, docNo(doc))))
+          ? h('div', {class:'discuss-round-docs'}, (r.docs || []).map(doc => h('a', {class:'discuss-round-doc-item num', href:documentHref(ctx.project,doc), title:doc.title || ''}, docNo(doc))))
           : null,
-        r.status === 'closed' && (r.docs || []).some(doc => doc.doc_kind === 'summary')
-          ? bindText(bind(h('button', {
-              type:'button',
-              class:'btn small ghost',
-              onclick: () => {
-                if (typeof window.confirm === 'function' && !window.confirm(t('disc.round.promoteConfirm',{round:r.round_no}))) return;
-                act(`topics/${enc(ctx.arg)}/rounds/${r.round_no}/promote`, {}, t('disc.round.promoteToast',{round:r.round_no}));
-              },
-            }, t('disc.round.promote')),'title',()=>t('disc.round.promoteTitle')),'disc.round.promote')
-          : null,
+        r.status === 'closed' ? promoteForm(r) : null,
         r.status === 'open' ? closeForm(r) : null,
       );
       const roundsPanel = panel(liveLabel('disc.rounds.title'),
@@ -835,15 +848,14 @@ export async function discussionsPage(ctx) {
       // this topic only — it stays reachable through the fold.
       const visibleDocs = visibleTopicDocs(docs);
       const docsPanel = panel(liveLabel('disc.docs.title'),
-        table(['#', liveLabel('disc.docs.colKind'), liveLabel('disc.docs.colTitle'), liveLabel('disc.docs.colVersion'), liveLabel('disc.docs.colUpdated'), ''], visibleDocs.map(doc => [
+        table(['#', liveLabel('disc.docs.colTitle'), liveLabel('disc.docs.colVersion'), liveLabel('disc.docs.colUpdated'), ''], visibleDocs.map(doc => [
           h('span', {class:'num'}, docNo(doc)),
-          chip(doc.doc_kind),
           h('div', {class:'discuss-doc-title'}, docLink(doc), provenance(doc) ? h('span', {class:'discuss-doc-by', title:provenance(doc)}, provenance(doc)) : null, supplementFold(ctx.project, doc, doc.supplements)),
           chip(`v${doc.current_version_seq}`),
           h('span', {class:'date'}, String(doc.updated_at || doc.created_at || '').slice(0, 10) || '—'),
           doc.current_version_seq > 1 ? bindText(h('a', {class:'btn small ghost', href:url('discuss-doc', doc.doc_id, `?v=${doc.current_version_seq}&diff=1`)}),'disc.docs.diff') : null,
-        ]), {className:'discuss-docs-table', empty:liveLabel('disc.docs.empty'), cols:['fit', null, 'text', 'fit', 'fit', 'fit']}),
-        {count:docs.length, className:'discuss-docs-panel'},
+        ]), {className:'discuss-docs-table', empty:liveLabel('disc.docs.empty'), cols:['fit', 'text', 'fit', 'fit', 'fit']}),
+        {count:visibleDocs.length, className:'discuss-docs-panel'},
       );
 
       // ---- The records raised in this topic (6.3). An older server sends no `raised`.
@@ -1014,7 +1026,7 @@ export async function discussionsPage(ctx) {
         {key:'now', el:asSection(nowPanel, 'now'), count:nowCount, label:liveLabel('disc.now.title')},
         {key:'brief', el:asSection(brief, 'brief'), count:(d.briefs || []).length || null, label:liveLabel('disc.index.brief')},
         {key:'rounds', el:asSection(roundsPanel, 'rounds'), count:rounds.length, label:liveLabel('disc.rounds.title')},
-        {key:'documents', el:asSection(docsPanel, 'documents'), count:docs.length, label:liveLabel('disc.docs.title')},
+        {key:'documents', el:asSection(docsPanel, 'documents'), count:visibleDocs.length, label:liveLabel('disc.docs.title')},
         {key:'raised', el:asSection(raisedSection, 'raised'), count:raised ? (raised.rulingTexts || []).length + (raised.decisions || []).length + (raised.questions || []).length + (raised.risks || []).length + (raised.findings || []).length : null, label:liveLabel('disc.raised.title')},
         {key:'activity', el:asSection(activity, 'activity'), label:liveLabel('ann.activity.aria')},
         {key:'batches', el:asSection(batchPanel, 'batches'), count:liveBatches.length, label:liveLabel('disc.batches.title')},
@@ -1042,8 +1054,8 @@ export async function discussionsPage(ctx) {
       lights.setAttribute('aria-label', t('disc.ann.aria'));
       bind(lights, 'aria-label', () => t('disc.ann.aria'));
 
-      // Instruments: the open round, the documents by kind, the records raised here.
-      const kinds = docs.reduce((m, doc) => (m[doc.doc_kind] = (m[doc.doc_kind] || 0) + 1, m), {});
+      // Instruments: the open round, the main documents and their supplements, the records raised here.
+      const supplements = docs.filter(isSupplement).length;
       const day = iso => String(iso || '').slice(0, 10);
       const instruments = [
         openRound
@@ -1051,8 +1063,8 @@ export async function discussionsPage(ctx) {
               note:liveLabel('disc.inst.roundNote', {date:day(openRound.opened_at), count:Array.isArray(openRound.replies) ? openRound.replies.length : (Number(openRound.replies) || 0)}), className:'topic-gauge-round'})
           : gauge({label:liveLabel('disc.inst.rounds'), value:rounds.length, className:'topic-gauge-round'}),
         gauge({label:liveLabel('disc.inst.documents'), value:docs.length,
-          segments:Object.entries(kinds).map(([kind, n], i) => ({key:kind, lane:String(i % 8), weight:n})),
-          note:liveLabel('disc.inst.documentsNote', {reports:kinds.report || 0, summaries:kinds.summary || 0}), className:'topic-gauge-docs'}),
+          segments:[['main', docs.length - supplements], ['supplement', supplements]].filter(([, n]) => n).map(([key, n], i) => ({key, lane:String(i), weight:n})),
+          note:liveLabel('disc.inst.documentsNote', {main:docs.length - supplements, supplements}), className:'topic-gauge-docs'}),
         raised
           ? gauge({label:liveLabel('disc.inst.raised'), value:(raised.rulingTexts || []).length + (raised.decisions || []).length,
               note:liveLabel('disc.inst.raisedNote', {rulings:(raised.rulingTexts || []).length, decisions:(raised.decisions || []).length}), className:'topic-gauge-raised'})

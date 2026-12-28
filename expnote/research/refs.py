@@ -415,6 +415,8 @@ class RefResolver:
         ).fetchone()
         if row is None:
             return missing(token, "no such document")
+        from expnote.research import doc_supplements
+
         pid = self.view.project_id
         if match.group(2) is None:
             href = page(pid, "methodology", "doc", doc_id)
@@ -424,11 +426,11 @@ class RefResolver:
                 # appendix has no plan/ev page of its own), not its coarse kind.
                 href = self._carried_href(doc_id) or href
             return ResolvedRef(
-                token, "doc", doc_id, via, kind=row["doc_kind"], title=row["title"],
+                token, "doc", doc_id, via,
+                kind=doc_supplements.shown_kind(row, doc_supplements.owned_ids(store)),
+                title=row["title"],
                 status=None, href=href, source=row["file_key"],
             )  # fmt: skip
-        from expnote.research import doc_supplements
-
         slot = f"S{int(match.group(2)):02d}"
         ref = f"{doc_id}/{slot}"
         try:

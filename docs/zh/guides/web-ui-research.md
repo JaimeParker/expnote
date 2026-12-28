@@ -37,7 +37,8 @@ TODO 的计数。
 - **Plans** —— 每个 plan 一行：id、标题、状态、result 状态、evidence 数、
   decision 数；已关闭和被取代的 plan 折叠起来。
 - **Methodology** —— 与 methodology 页队列相同的三个计数，每个都链到该页。
-- **Decisions by plan** —— 每个 plan 一条泳道，按日期排它的 decision。
+- **Decisions by plan** —— 每个 plan 一条泳道，按日期排它的 decision：显示所有未关闭的
+  plan 和最近关闭或被取代的三个，其余点击「显示全部」展开。
 - **Latest decisions** —— 最新的 execution decision，按天分组。
 - **Recent runs** —— 关联工作区里的 run。
 - **Agent queue** —— 属于 agent 的 TODO，按种类分组；环境 warning 折进同一个面板。

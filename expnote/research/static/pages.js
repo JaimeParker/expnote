@@ -175,7 +175,7 @@ async function indexPage(ctx) {
 // `#/p/<project>/plans`: what waits for the user, the plans, the methodology queue, the runs,
 // the decisions feed and the plan lanes. The project Overview (`#/p/<project>`) is overview.js.
 
-const ACTIVE_ORDER = ["awaiting-approval", "running", "approved", "read-out", "draft"];
+const ACTIVE_ORDER = ["awaiting-approval", "running", "approved", "read-out", "confirmed", "draft"];
 
 // Marks a note of a plan's finished cycle (before it was reopened).
 function cycleTag(item) {
@@ -200,35 +200,65 @@ function planRow(ctx, p) {
   );
 }
 
-// Closed and replaced plans, the latest closed first (the closing decision's date, then
-// its number). Only the latest CLOSED_SHOWN show until the button opens the rest; every
-// visit starts folded.
-const CLOSED_SHOWN = 3;
-function finishedRows(ctx, finished, fold) {
+// The plans still open, in the order of their status, and the closed and replaced ones,
+// the latest closed first (the closing decision's date, then its number).
+function splitPlans(plans) {
   const key = (p) => [String(p.closedOn || ""), String(p.closedDecision || ""), String(p.id)];
-  const newest = [...finished].sort((a, b) => {
-    const [x, y] = [key(a), key(b)];
-    return y[0].localeCompare(x[0]) || y[1].localeCompare(x[1], undefined, { numeric: true }) || y[2].localeCompare(x[2]);
-  });
-  const rows = newest.map((p) => planRow(ctx, p));
-  const list = h("ul", { class: "plan-rows" }, rows);
-  if (!fold || rows.length <= CLOSED_SHOWN) return list;
-  const extra = rows.slice(CLOSED_SHOWN);
-  const button = h("button", { type: "button", class: "btn small plan-rows-more", "aria-expanded": "false" });
+  return {
+    active: ACTIVE_ORDER.flatMap((status) => plans.filter((p) => p.status === status)),
+    finished: plans.filter((p) => !ACTIVE_ORDER.includes(p.status)).sort((a, b) => {
+      const [x, y] = [key(a), key(b)];
+      return y[0].localeCompare(x[0]) || y[1].localeCompare(x[1], undefined, { numeric: true }) || y[2].localeCompare(x[2]);
+    }),
+  };
+}
+
+// Of the closed and replaced plans, the Plans list and the decisions chart show only the
+// latest CLOSED_SHOWN until their button opens the rest; every visit starts folded.
+// `show(open)` draws either state, `label(open)` words the button.
+const CLOSED_SHOWN = 3;
+function closedToggle(show, label) {
+  const button = h("button", { type: "button", class: "btn small plan-rows-more" });
   const draw = (open) => {
-    for (const row of extra) row.hidden = !open;
+    show(open);
     button.setAttribute("aria-expanded", String(open));
-    button.textContent = open ? tt("core.pages.showLatestClosed", { count: CLOSED_SHOWN }) : tt("core.pages.showAllClosed", { count: rows.length });
+    button.textContent = label(open);
   };
   button.addEventListener("click", () => draw(button.getAttribute("aria-expanded") !== "true"));
   draw(false);
-  return [list, h("p", { class: "plan-rows-foot" }, button)];
+  return h("p", { class: "plan-rows-foot" }, button);
+}
+
+function finishedRows(ctx, finished, fold) {
+  const rows = finished.map((p) => planRow(ctx, p));
+  const list = h("ul", { class: "plan-rows" }, rows);
+  if (!fold || rows.length <= CLOSED_SHOWN) return list;
+  const extra = rows.slice(CLOSED_SHOWN);
+  return [list, closedToggle(
+    (open) => { for (const row of extra) row.hidden = !open; },
+    (open) => open ? tt("core.pages.showLatestClosed", { count: CLOSED_SHOWN }) : tt("core.pages.showAllClosed", { count: rows.length }),
+  )];
+}
+
+function lanesPanel(ctx, plans, decisions, today) {
+  const chart = (shown) => planLanes({ project: ctx.project, plans: shown, decisions, today });
+  const { active, finished } = splitPlans(plans);
+  const body = h("div", null);
+  const foot = finished.length > CLOSED_SHOWN ? closedToggle(
+    (open) => body.replaceChildren(chart(open ? plans : [...active, ...finished.slice(0, CLOSED_SHOWN)])),
+    (open) => open ? tt("core.pages.lanesHideClosed") : tt("core.pages.lanesShowAll", { count: plans.length }),
+  ) : null;
+  if (!foot) body.append(chart(plans));
+  return h("section", { class: "panel lanes-panel" },
+    h("header", { class: "panel-head" }, h("h2", null, tt("core.pages.lanesTitle")), lanesLegend()),
+    body,
+    foot,
+  );
 }
 
 function plansPanel(ctx, plans, wanted) {
   const P = ctx.project;
-  const active = ACTIVE_ORDER.flatMap((status) => plans.filter((p) => p.status === status));
-  const finished = plans.filter((p) => !ACTIVE_ORDER.includes(p.status));
+  const { active, finished } = splitPlans(plans);
   const head = h("div", { class: "plan-row head" }, h("span", null, tt("core.pages.colPlan")), h("span", null, tt("core.pages.colStatus")), h("span", null, tt("core.pages.colResult")), h("span", { class: "n" }, "EV"), h("span", { class: "n" }, tt("core.pages.decisions")));
   const note = wanted ? h("p", { class: "small filter-note" }, ...parts("core.pages.showingPlans", { status: statusChip("plan", wanted) }), link(route.plans(P), tt("core.pages.showAll"))) : null;
   return panel(
@@ -409,10 +439,7 @@ async function projectPage(ctx) {
   const feed = feedPanel(ctx, decisions, data.decisions.total);
   const runs = runsPanel(ctx, data);
   const queue = queuePanel(ctx, data, agentTodos);
-  const lanes = h("section", { class: "panel lanes-panel" },
-    h("header", { class: "panel-head" }, h("h2", null, tt("core.pages.lanesTitle")), lanesLegend()),
-    planLanes({ project: P, plans: allPlans, decisions, today: data.today }),
-  );
+  const lanes = lanesPanel(ctx, allPlans, decisions, data.today);
   const grid = h("div", null);
   const left = h("div", { class: "col-left" });
   const center = h("div", { class: "col-mid" });
@@ -733,6 +760,7 @@ class OverviewDocPage extends DocumentsApiPage {
   // Draggable outline/main/annotations columns, shared across Overview documents.
   static readerResize = { ...DOCUMENT_READER_RESIZE, storeKey: "overview.readerWidths" };
   kindOf() { return this.constructor.docKind; }
+  ruleProject() { return this.ctx.project; }
   identOf() { return this.ctx.arg; }
   documentsPath() { return `/projects/${enc(this.ctx.project)}/documents/${enc(this.kindOf())}/${enc(this.identOf())}`; }
   diffCacheKey() { return `${this.kindOf()}/${this.identOf()}`; }
@@ -963,7 +991,11 @@ export class PlanDocPage extends OverviewDocPage {
       executionChecklist(P, info.workflow),
     ].flat(); // the reader takes nodes, not lists of nodes
   }
+  annotationHost() { return this._reader.querySelector(".plan-side"); }
   extraPanels(env, { reader }) {
+    // The rail and the annotation panel share this column (and its height).
+    const side = h("div", { class: "plan-side" });
+    reader.append(side);
     const bundle = this._bundleOf();
     if (!bundle) return null;
     // Build into locals: contextRail rewires keyState.step onto its own
@@ -976,7 +1008,7 @@ export class PlanDocPage extends OverviewDocPage {
     this._stagedKeyState = keyState;
     this._stagedBundle = bundle;
     this._stagedBundleWarnings = this._bundleWarningsOf();
-    reader.append(rail);
+    side.append(rail);
     return null;
   }
 }

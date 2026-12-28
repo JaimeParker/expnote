@@ -60,7 +60,7 @@ def store():
         s.create_doc(
             "DOC-0001",
             round_id=TOPIC,
-            doc_kind="report",
+            doc_kind="document",
             slug="alpha",
             title="Alpha report",
             file_key=f"{TOPIC}/reports/01_alpha.md",

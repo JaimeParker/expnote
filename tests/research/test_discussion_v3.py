@@ -10,6 +10,7 @@ import sqlite3
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from old_schema import as_v30
 from test_discussions import command, respond_fixture
 from writekit import registered_vault
 
@@ -484,11 +485,14 @@ def test_errors_name_items_and_remediation(tmp_path):
     command("round", "open", "--mode", "documents", "--apply")
     write(root / "20_summary.md", "# S\n\n" + AUTHOR)
     command("publish", "--new-version", str(root / "20_summary.md"), "--apply")
-    write(root / "21_summary.md", "# S2\n\n" + AUTHOR)
+    write(root / "20_other.md", "# S2\n\n" + AUTHOR)
     error = command("publish", "--new-version",
-                    str(root / "21_summary.md"), "--apply", code=5)["error"]
+                    str(root / "20_other.md"), "--apply", code=5)["error"]
     assert "20_summary.md" in error["message"]
-    assert "--from" in error["remediation"]
+    assert "free number" in error["remediation"]
+    # A round takes any number of main documents.
+    write(root / "21_summary.md", "# S2\n\n" + AUTHOR)
+    command("publish", "--new-version", str(root / "21_summary.md"), "--apply")
     dry = respond_fixture(tmp_path, {"relayed": [{"quote": "x"}]}, code=4, apply=False)
     assert dry["data"]["written"]["relayed"]
     error = respond_fixture(tmp_path, {"round": {"close": True}}, code=5)["error"]
@@ -605,7 +609,8 @@ def test_publish_append_correction_note(tmp_path):
     path = topic_root("toy") / "reports/11_alpha.md"
     before = path.read_text()
     note = write(tmp_path / "note.md", "> Correction (2026-12-03): the text means y.\n")
-    command("publish", "--new-version", str(path), "--append", str(note), "--apply")
+    command("publish", "--new-version", str(path), "--append", str(note),
+            "--allow-append", "--apply")  # fmt: skip
     assert path.read_text() == before  # the new version is stored, not written
     assert "ingested" not in command("read")["meta"]
     with AnnotationStore.open("mockid") as store:
@@ -776,77 +781,6 @@ def test_round_close_requires_user_words(tmp_path):
     assert response.status_code == 200, response.text
     rounds = command("round", "list")["data"]["items"]
     assert rounds[1]["closedBy"] == "user-ui" and rounds[1]["closeReview"] == "user"
-
-
-def test_summary_scaffold_and_check(tmp_path):
-    imported(tmp_path)
-    root = topic_root("toy")
-    command("round", "open", "--mode", "documents", "--apply")
-    write(root / "reports/19_gamma.md", "# Gamma\n\n" + AUTHOR + "\n## 1 A\n\nG.\n")
-    command("publish", "--new-version", str(root / "reports/19_gamma.md"), "--apply")
-    target = root / "20_summary.md"
-    data = command(
-        "summary",
-        "scaffold",
-        "--title",
-        "Round summary",
-        "--model",
-        "m",
-        "--dispatcher",
-        "main",
-        "--write",
-        str(target),
-    )["data"]
-    text = target.read_text()
-    headings = re.findall(r"^## (.+)$", text, re.M)
-    assert headings == [
-        "Background",
-        "Goal",
-        "Materials",
-        "Methodology",
-        "Results",
-        "Discussion",
-        "Conclusions",
-        "Open decisions",
-    ]
-    materials = text.split("## Materials")[1].split("##")[0]
-    assert "[19 Gamma](reports/19_gamma.md)" in materials
-    assert data["suggestedPath"] == "20_summary.md"
-    check = command("summary", "check", str(target))["data"]
-    assert check["ok"] is True
-    bad = write(
-        tmp_path / "bad.md",
-        "# S\n\n## 2.5 Reply to ANN-0001\n\n## Goal\n\n## Background\n",
-    )
-    result = command("summary", "check", str(bad), code=1)
-    assert "Materials" in result["data"]["missing"]
-    assert result["data"]["outOfOrder"] == ["Goal"]
-    assert {w["code"] for w in result["warnings"]} == {
-        "SUMMARY_SECTIONS_MISSING",
-        "SUMMARY_SECTIONS_ORDER",
-    }
-    # Chinese headings through the editable template reference file.
-    written = command("summary", "template", "--apply")["data"]
-    from pathlib import Path
-
-    Path(written["path"]).write_text(
-        "# {{title}}\n\n## 背景\n\n## 目标\n\n## 材料\n\n{{reports}}\n",
-        encoding="utf-8",
-    )
-    assert command("summary", "template")["data"]["requiredSections"] == [
-        "背景",
-        "目标",
-        "材料",
-    ]
-    zh = write(root / "21_note.md", "")
-    zh.unlink()
-    published = command("publish", "--new-version", str(target), "--apply")
-    assert any(w["code"] == "SUMMARY_SECTIONS_MISSING" for w in published["warnings"])
-    good = write(
-        tmp_path / "zh.md",
-        "# S\n\n## 一、背景\n\n## 2. 目标\n\n## 材料\n",
-    )
-    assert command("summary", "check", str(good))["data"]["ok"] is True
 
 
 # ---------------------------------------------------------------- B4
@@ -1703,28 +1637,14 @@ def test_correction_records(tmp_path):
 
 
 def test_document_paths_are_relative_to_the_topic_folder(tmp_path, monkeypatch):
-    """D6: --write and publish paths resolve against the topic folder."""
+    """D6: publish paths resolve against the topic folder."""
     imported(tmp_path)
     monkeypatch.chdir(tmp_path)
-    error = command("summary", "scaffold", "--write", "30_summary.md", code=2)["error"]
-    assert "--model" in error["message"] and error["remediation"]
-    command(
-        "summary", "scaffold", "--model", "m", "--dispatcher", "main",
-        "--write", "30_summary.md",
-    )  # fmt: skip
-    target = topic_root("toy") / "30_summary.md"
-    assert target.is_file() and not (tmp_path / "30_summary.md").exists()
-    assert "<model>" not in target.read_text()
     write(topic_root("toy") / "reports/29_x.md", "# 29 X\n\n" + AUTHOR)
-    # A report written but not yet published is listed under Materials.
-    draft = command("summary", "scaffold", "--model", "m", "--dispatcher", "d")
-    assert "[29 X](reports/29_x.md)" in draft["data"]["markdown"]
     command("round", "open", "--mode", "documents", "--apply")
     published = command("publish", "--new-version",
                         "reports/29_x.md", "--apply")["data"]["documents"]
     assert published[0]["file_key"].endswith("reports/29_x.md")
-    text = command("summary", "scaffold", "--model", "m", "--dispatcher", "d")
-    assert "[29 X](reports/29_x.md)" in text["data"]["markdown"]
 
 
 def test_usage_errors_have_no_traceback(tmp_path):
@@ -1734,17 +1654,14 @@ def test_usage_errors_have_no_traceback(tmp_path):
     imported(tmp_path)
     command("topic", "new", "20261207_second", "--title", "Second", "--apply")
     for args in (
-        ("summary", "scaffold", "--model", "m", "--dispatcher", "d"),
-        ("summary", "check", "x.md"),
+        ("topic", "show"),
         ("consensus", "--topic", "missing"),
         ("roadmap", "--format", "mermaid", "--project", "nope"),
     ):
         result = invoke("discuss", *args)
         assert result.exit_code in (2, 3), (args, result.output)
         assert "Traceback" not in result.output, args
-    result = invoke(
-        "discuss", "summary", "scaffold", "--model", "m", "--dispatcher", "d"
-    )
+    result = invoke("discuss", "topic", "show")
     assert "USAGE_TOPIC_REQUIRED" in result.output and "try:" in result.output
     third = command("topic", "new", "20261207_third", "--title", "T", "--apply")
     assert third["command"] == "discuss topic new"
@@ -2110,7 +2027,7 @@ def test_signatures_setting_plan_and_warnings(tmp_path):
     assert command("signatures")["data"]["source"] == "default"
 
 
-def test_append_refused_on_summary(tmp_path):
+def test_append_refused_on_a_main_document(tmp_path):
     """Item 8."""
     imported(tmp_path)
     command("ack", "--upto", "999", "--apply")
@@ -2119,9 +2036,7 @@ def test_append_refused_on_summary(tmp_path):
         "publish", "18_summary.md", "--append", str(note), "--apply", code=5
     )["error"]
     assert "--from" in error["remediation"]
-    assert "--allow-summary-append" in error["remediation"]
-    command("publish", "--new-version",
-            "reports/11_alpha.md", "--append", str(note), "--apply")
+    assert "--allow-append" in error["remediation"]
     command(
         "publish", "--new-version", "18_summary.md", "--append", str(note),
         "--allow-summary-append", "--apply",
@@ -2385,6 +2300,7 @@ def test_migration_keeps_the_old_queue(tmp_path):
         f"{P}/confirmations", headers=headers, json={"target": reviewed["target"]}
     )
     path = store_path("mockid")
+    as_v30(path)
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE review_flags")
         conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")

@@ -368,9 +368,10 @@ def test_doc_editing_switches_and_settings_documents():
     assert done.stdout.strip().endswith("ok")
 
 
-def test_settings_page_without_a_project_and_its_routes():
+@pytest.mark.parametrize("script", ["settings_page.mjs", "writing_rules.mjs"])
+def test_settings_page_without_a_project_and_the_writing_rules(script):
     done = subprocess.run(
-        ["node", "--import", "./register.mjs", "settings_page.mjs"],
+        ["node", "--import", "./register.mjs", script],
         cwd=JS_DIR,
         env={**os.environ, "RESEARCH_STATIC": str(STATIC)},
         capture_output=True,
@@ -378,4 +379,4 @@ def test_settings_page_without_a_project_and_its_routes():
         timeout=30,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.strip().endswith("ok")
+    assert done.stdout.strip().endswith(("ok", "passed"))

@@ -282,14 +282,15 @@ def test_v23_from_the_real_chain_keeps_foreign_keys_and_every_column(tmp_path):
         columns = [r[1] for r in conn.execute("PRAGMA table_info(doc_versions)")]
         assert columns == old_columns
         assert _doc_version_rows(conn) == old_versions
-        # discussion_docs keeps its rows; only carrier + fmt_json are new.
+        # discussion_docs keeps its rows: carrier + fmt_json are new, and v31 gives
+        # the methodology documents their one kind.
         assert [
             tuple(r)
             for r in conn.execute(
                 "SELECT doc_id, topic_id, doc_kind, slug, title, file_key, "
                 "current_sha256 FROM discussion_docs ORDER BY doc_id"
             )
-        ] == [tuple(r) for r in old_docs]
+        ] == [(*r[:2], "document", *r[3:]) for r in old_docs]
         # The foreign keys equal a freshly created store's.
         with AnnotationStore.memory() as fresh:
             for table in ("discussion_docs", "doc_versions", "annotations"):

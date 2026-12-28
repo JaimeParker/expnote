@@ -47,6 +47,17 @@ def confirm_command() -> str:
     return " ".join(parts)
 
 
+def writing_lines(writing: dict) -> list[str]:
+    """`writing_rules.handout` as text."""
+    lines = []
+    if writing["template"]:
+        lines += ["how to write this page:", writing["template"]]
+    if writing["rules"]:
+        lines.append("the user's writing rules for this project:")
+        lines += [f"- {rule}" for rule in writing["rules"]]
+    return lines
+
+
 def render_write(data: dict) -> str:
     lines: list[str] = []
     for change in data.get("changes") or []:
@@ -70,6 +81,8 @@ def render_write(data: dict) -> str:
             "sections the template has and the draft lacks (not added): "
             + "; ".join(data["missingSections"])
         )
+    if data.get("writing"):  # new plan|exec|ev|res|analysis
+        lines += writing_lines(data["writing"])
     if data.get("dryRun"):
         lines.append("dry-run: nothing was written. To apply, run:")
         lines.append(f"  {data.get('confirmCommand')}")

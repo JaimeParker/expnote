@@ -103,7 +103,7 @@ line records `agent-for-user` when you relay.
 ```bash
 expnote methodology inbox --json          # what waits: batches, answers, review items
 expnote methodology status --json         # adoption details and counts
-expnote methodology doc new  --topic TOPIC --kind report --slug SLUG \
+expnote methodology doc new  --topic TOPIC --slug SLUG \
   --title "TITLE" --from /tmp/report.md --for-batch BAT-0007 --agent model-name --apply
 expnote methodology respond /tmp/round.yaml --apply --json
 expnote methodology turn check --json     # exit 0 when the page is current
@@ -277,7 +277,7 @@ user-only `promote` write a readable file ({doc}`/start/faq`).
 ## Documents
 
 ```bash
-expnote methodology doc new --topic TOPIC --kind report --slug SLUG \
+expnote methodology doc new --topic TOPIC --slug SLUG \
   --title "TITLE" --from /tmp/report.md --agent model-name --apply
 expnote methodology doc publish DOC-0012 --from /tmp/report-v2.md --agent model-name --apply
 expnote methodology doc show DOC-0012 --version 2 --lines 1:40

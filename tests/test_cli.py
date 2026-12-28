@@ -4881,7 +4881,7 @@ def test_guide_research_discussion_workflow_json_and_text():
 
     rules = " ".join(data["discussionRules"])
     for requirement in (
-        "a documents round has exactly one summary",
+        "A round has any number of main documents",
         "Sub-agents", "never ack", "publish --from", "user-origin basis",
         "expnote guide methodology --json",
     ):

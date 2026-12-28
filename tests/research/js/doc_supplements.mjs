@@ -94,9 +94,9 @@ assert.deepEqual(S.visibleTopicDocs(nested).map(d => d.doc_id), ['DOC-0047', 'DO
     assert.deepEqual(ph(zh), ph(en), `${k} zh placeholders`); assert.deepEqual(ph(mx), ph(en), `${k} mixed placeholders`);
     assert.equal(golden[k], mx, `${k} golden locks mixed`);
   }
-  assert.equal(t('disc.supplements.title', {}, {lang: 'en'}), 'Supporting documents');
-  assert.equal(t('disc.supplements.count', {count: 1}, {lang: 'en'}), '1 supporting document');
-  assert.equal(t('disc.supplements.count', {count: 2}, {lang: 'en'}), '2 supporting documents');
+  assert.equal(t('disc.supplements.title', {}, {lang: 'en'}), 'Supplements');
+  assert.equal(t('disc.supplements.count', {count: 1}, {lang: 'en'}), '1 supplement');
+  assert.equal(t('disc.supplements.count', {count: 2}, {lang: 'en'}), '2 supplements');
 }
 // ---- fold builder: default collapsed, alias + real-docId link, live lang -
 {
@@ -105,12 +105,12 @@ assert.deepEqual(S.visibleTopicDocs(nested).map(d => d.doc_id), ['DOC-0047', 'DO
   document.body.append(fold);
   assert.equal(fold.tagName, 'DETAILS');
   assert.equal(fold.hasAttribute('open'), false, 'default collapsed');
-  assert.match(fold.byTag('summary')[0].textContent, /1 supporting document/);
+  assert.match(fold.byTag('summary')[0].textContent, /1 supplement/);
   const link = fold.byClass('doc-supplement-link')[0];
   assert.equal(link.getAttribute('href'), '#/p/mockid/methodology/doc/DOC-0048?v=2&parent=DOC-0047&pv=1&slot=S01');
   assert.match(fold.textContent, /DOC-0047\/S01/); assert.match(fold.textContent, /Child study/); assert.match(fold.textContent, /v2/);
   setLang('zh');
-  assert.match(fold.byTag('summary')[0].textContent, /1/); assert.ok(!/supporting document/.test(fold.byTag('summary')[0].textContent), 'zh summary relocalizes live');
+  assert.match(fold.byTag('summary')[0].textContent, /1/); assert.ok(!/supplement/.test(fold.byTag('summary')[0].textContent), 'zh summary relocalizes live');
   setLang('en');
   assert.equal(S.supplementFold('mockid', {doc_id: 'DOC-0047'}, []), null);
   assert.equal(S.supplementFold('mockid', {doc_id: 'DOC-0047'}, null), null);
@@ -135,7 +135,7 @@ const row = (doc_id, seq, kind, title, extra = {}) => ({doc_id, seq, doc_kind: k
   assert.equal(panel.byTag('tr').length, 4, 'header + 3 visible rows (owned DOC-0048 folded, unowned DOC-0049 kept)');
   const fold = panel.byClass('discuss-doc-supplements')[0];
   assert.ok(fold && !fold.hasAttribute('open'), 'main report fold starts collapsed');
-  assert.match(fold.byTag('summary')[0].textContent, /2 supporting documents/);
+  assert.match(fold.byTag('summary')[0].textContent, /2 supplements/);
   const hrefs = fold.byTag('a').map(a => a.getAttribute('href'));
   assert.ok(hrefs.includes('#/p/mockid/methodology/doc/DOC-0048?v=2&parent=DOC-0047&pv=1&slot=S01'), 'child jump by real docId: ' + hrefs.join(','));
   assert.ok(hrefs.includes('#/p/mockid/methodology/doc/DOC-0049?v=1&parent=DOC-0047&pv=1&slot=S02'));
@@ -153,6 +153,44 @@ const row = (doc_id, seq, kind, title, extra = {}) => ({doc_id, seq, doc_kind: k
   assert.equal(panel.byTag('tr').length, 3, 'old payload: all rows');
   assert.equal(panel.byClass('discuss-doc-supplements').length, 0);
   console.log('topic documents fold + hiding passed');
+}
+{
+  // The topic counts main documents and supplements; a closed round's main documents
+  // go to the vault, the ones checked when it has several.
+  const main = (id, seq) => row(id, seq, 'document', `Main ${id}`, {role: 'main', round_no: 1, supplements: []});
+  const docs = [main('DOC-0001', 1), main('DOC-0002', 2), row('DOC-0001-S01', 3, 'document', 'Check', {role: 'supplement', supplements: []})];
+  const rounds = [
+    {round_no: 1, status: 'closed', docs: docs.slice(0, 2)},
+    // Round 2 revised DOC-0001 of round 1, which is not its own to promote.
+    {round_no: 2, status: 'closed', docs: [docs[0], {...main('DOC-0003', 4), round_no: 2}]},
+    {round_no: 3, status: 'closed', docs: []},
+  ];
+  const payload = topicPayload(docs); payload.data.rounds = rounds;
+  const posts = [], asked = [];
+  window.confirm = text => { asked.push(text); return true; };
+  globalThis.fetch = async (url, options) => {
+    posts.push([String(url), JSON.parse(options.body)]);
+    const text = JSON.stringify({data: {}});
+    return {ok: true, status: 200, headers: new Map(), text: async () => text, json: async () => ({data: {}})};
+  };
+  const {node} = await discussionsPage({project: 'mockid', arg: 'toy', kind: 'round', params: new URLSearchParams(), api: async () => payload});
+  assert.match(node.byClass('topic-gauge-docs')[0].textContent, /2 main · 1 supplementary/);
+  const promote = card => card.byTag('button').filter(b => b.getAttribute('data-act') === 'promote');
+  const card = no => node.byClass('discuss-round-card').find(c => c.getAttribute('data-round') === String(no));
+  const [first, second, third] = [1, 2, 3].map(card);
+  assert.equal(promote(third).length, 0, 'a round without a document offers nothing');
+  assert.equal(second.byClass('discuss-promote').length, 0, 'one main document: no choice to make');
+  const boxes = first.byTag('input').filter(i => i.getAttribute('type') === 'checkbox');
+  assert.equal(boxes.length, 2);
+  promote(first)[0].dispatch('click');
+  assert.equal(asked.length, 0, 'nothing checked, nothing sent');
+  boxes[1].checked = true;
+  promote(first)[0].dispatch('click');
+  for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0));
+  assert.match(asked[0], /1 main document of Round #1/);
+  assert.ok(posts[0][0].endsWith('/topics/toy/rounds/1/promote'), posts[0][0]);
+  assert.deepEqual(posts[0][1], {docs: ['DOC-0002']});
+  console.log('document counts and promote choice passed');
 }
 // ---- MethodologyDocPage fixtures -----------------------------------------
 function docEnv(over = {}) {
@@ -172,7 +210,7 @@ async function loadDoc(env, params = '') {
   await page.load(); await settle();
   return page;
 }
-// ---- main DOC: Contents gains Supporting documents; click stores the ----
+// ---- main DOC: Contents gains Supplements; click stores the ----
 // ---- reading position; a fresh load at that version restores it ---------
 {
   sessionMap.clear(); scrollCalls.length = 0; globalThis.scrollY = 0;
@@ -184,8 +222,8 @@ async function loadDoc(env, params = '') {
   const side = page.node.byClass('outline-side')[0];
   assert.ok(side, 'outline side rendered');
   const section = side.byClass('doc-supplements-contents')[0];
-  assert.ok(section, 'supporting documents in left Contents');
-  assert.match(section.textContent, /Supporting documents/);
+  assert.ok(section, 'supplements in left Contents');
+  assert.match(section.textContent, /Supplements/);
   assert.match(section.textContent, /DOC-0047\/S01/);
   const link = section.byClass('doc-supplement-link')[0];
   assert.equal(link.getAttribute('href'), '#/p/mockid/methodology/doc/DOC-0048?v=2&parent=DOC-0047&pv=1&slot=S01');

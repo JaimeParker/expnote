@@ -28,7 +28,7 @@ def _seeded():
         store.create_doc(
             "DOC-0001",
             round_id="round",
-            doc_kind="report",
+            doc_kind="document",
             slug="invented",
             title="Invented",
             file_key="discussions/round/reports/01_invented.md",
@@ -49,7 +49,7 @@ def _amend(store, raw, *, expected, note="typo"):
 
 def test_fresh_store_has_the_v30_table_triggers_and_column():
     with AnnotationStore.memory() as store:
-        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "30"
+        assert store.meta_get("schema_version") == str(st.SCHEMA_VERSION) == "31"
         names = {
             r[0]
             for r in store.conn.execute(
@@ -81,7 +81,7 @@ def test_v29_store_migrates_with_a_backup_and_keeps_rows(tmp_path):
     st.drain_migration_notices()
     with AnnotationStore.open(PID) as store:
         assert store.migrated
-        assert store.meta_get("schema_version") == "30"
+        assert store.meta_get("schema_version") == "31"
         assert st._has_amends(store.conn)
         assert (
             store.conn.execute("SELECT count(*) FROM annotations").fetchone()[0]
@@ -250,7 +250,7 @@ def test_migrated_copy_of_a_read_only_store_reaches_v30(tmp_path):
     path = tmp_path / "annotations.sqlite"
     legacy_store(path).close()
     with AnnotationStore.open_at_readonly(path) as copy:
-        assert copy.meta_get("schema_version") == "30"
+        assert copy.meta_get("schema_version") == "31"
 
 
 def test_ids_exports_and_backups_know_the_amend_table():

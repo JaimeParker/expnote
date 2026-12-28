@@ -55,17 +55,22 @@ has its closed round 1 with `DOC-0001` and `DOC-0002`, and topic
 
 ## Documents and versions
 
-Documents give the discussion a readable, reviewable artifact. They are for
-drafting a summary or report, or for recording the source text that supports
-a later Ruling or Decision.
+Documents give the discussion a readable, reviewable artifact. A topic holds two
+things:
 
-A Methodology document has a `DOC-` number, kind, slug, title, topic and round.
+- a **main document** is what you read and annotate: a finding, a design, the
+  state of the method. A round can have any number of them.
+- a **supplement** supports one main document: a literature reading, a check, a
+  derivation. It is published with `--supplement FILE`, is listed under its main
+  document and is addressed through it (`DOC-0042/S01`).
+
+A main document has a `DOC-` number, slug, title, topic and round.
 Publishing stores the document body and an immutable version in the
 Methodology SQLite store. Publishing v2 leaves v1 readable and citable.
 
 ```bash
 expnote methodology doc new --project ppo --agent analyst-model \
-  --from notes/update-rule.md --kind summary --slug update-rule \
+  --from notes/update-rule.md --slug update-rule \
   --title "Update rule" --topic 20260105_trpo-to-ppo --apply
 expnote methodology doc publish DOC-0001 --project ppo --agent analyst-model \
   --from notes/update-rule-v2.md --note "Rewrite for both arms" --apply
@@ -85,8 +90,8 @@ uses the topic/destination form for selected scope. The bundle contains
 `METHODOLOGY.md`, `records.jsonl`, documents, versions, annotations and
 checksums.
 
-Promotion is different: `expnote methodology promote --apply` copies a closed
-round into the research folder. It is a **user-only** act in the interactive
+Promotion is different: `expnote methodology promote --apply` copies the main
+documents of a closed round (the ones you choose when it has several) into the research folder. It is a **user-only** act in the interactive
 terminal or Web UI. An agent must not run or work around it.
 
 ## Annotations

@@ -41,7 +41,7 @@ from pathlib import Path
 
 from expnote import doc_links
 from expnote.path_guard import PathGuardError, resolve_within
-from expnote.research import ref_text
+from expnote.research import doc_supplements, ref_text
 from expnote.research.errors import ResearchError
 from expnote.research.extract import extract_bare_ids, extract_links
 from expnote.research.glossary import term_key
@@ -698,6 +698,7 @@ def _index_documents(builder: _Builder, store) -> None:
     # A SQLite-carried Overview document is a vault note (`@docs/<doc_id>.md`)
     # and is indexed by the vault leg under its own namespace; indexing it
     # here as a `doc` as well would list it twice.
+    owned = doc_supplements.owned_ids(store)
     for row in _rows(
         store.conn,
         "SELECT * FROM discussion_docs WHERE topic_id IS NOT NULL "
@@ -713,7 +714,8 @@ def _index_documents(builder: _Builder, store) -> None:
             )  # fmt: skip
             text = ""
         builder.doc(
-            "doc", row["doc_id"], kind=row["doc_kind"], title=row["title"], text=text,
+            "doc", row["doc_id"], kind=doc_supplements.shown_kind(row, owned),
+            title=row["title"], text=text,
             source=row["file_key"], chunked=True, ver=row["current_version_seq"],
         )  # fmt: skip
         builder.bare_mentions("doc", row["doc_id"], row["current_version_seq"], text)

@@ -153,11 +153,18 @@ def test_a_promoted_copy_is_still_known_as_promoted(world):  # noqa: F811
         for r in command("round", "list")["data"]["items"]
         if any(d["path"].endswith("02_summary.md") for d in r["documents"])
     )
+    with AnnotationStore.open(world["pid"]) as store:
+        doc = next(
+            d["doc_id"]
+            for d in store.rows("discussion_docs")
+            if d["file_key"].endswith("02_summary.md")
+        )
 
     def promote():
         done = CliRunner().invoke(
             app,
-            ["discuss", "promote", "--round", str(number), "--apply", "--json"],
+            ["discuss", "promote", "--round", str(number), "--doc", doc, "--apply",
+             "--json"],
             input="promo\n",
         )
         assert done.exit_code == 0, done.output

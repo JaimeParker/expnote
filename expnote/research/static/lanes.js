@@ -49,7 +49,8 @@ function weekStarts(t0, t1) {
 
 export function planLanes({ project, plans, decisions, today }) {
   const lanes = buildLanes(plans, decisions);
-  const dated = decisions.map((d) => parse(d.date)).filter((t) => t !== null);
+  // The axis spans the decisions of the lanes shown.
+  const dated = lanes.flatMap((lane) => lane.items.map((d) => parse(d.date)));
   const holder = h("div", { class: "lanes-scroll" });
   if (!lanes.length || !dated.length) return emptyState(t("core.lanes.empty"));
   const t0 = Math.min(...dated) - 2 * DAY;

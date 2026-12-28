@@ -42,7 +42,8 @@ The overview is the status board. Header: project name, one health sentence
   count, decision count; closed and replaced plans fold away.
 - **Methodology** — the same three counts as the methodology page queue (see
   below), each a link to that page.
-- **Decisions by plan** — a lane per plan with its decisions in date order.
+- **Decisions by plan** — a lane per plan with its decisions in date order: every
+  open plan and the three closed or replaced last. **Show all** adds the others.
 - **Latest decisions** — the newest execution decisions, grouped by day.
 - **Recent runs** — runs of the linked workspaces.
 - **Agent queue** — TODOs owned by the agent, grouped by kind; environment flags

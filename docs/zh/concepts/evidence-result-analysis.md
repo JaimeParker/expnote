@@ -67,7 +67,7 @@ agent 才创建这份总览文档。
 ```console
 $ expnote new analysis --title "Clip vs trust region so far" \
     --results RES-PLAN-001 --project ppo --json
-{"command": "new analysis", "ok": true, "data": {"applied": false, "created": [{"path": "@docs/Analysis--Clip vs trust region so far.md", …}], "dryRun": true, "leftoverPlaceholders": [], "results": ["RES-PLAN-001"], "title": "Clip vs trust region so far"}, …}
+{"command": "new analysis", "ok": true, "data": {"applied": false, "created": [{"path": "@docs/Analysis--Clip vs trust region so far.md", …}], "dryRun": true, "leftoverPlaceholders": [], "results": ["RES-PLAN-001"], "title": "Clip vs trust region so far", "writing": {"template": "**How to write this page** …", "rules": []}}, …}
 ```
 
 在全新的示例上加 `--apply` 会把同一份 Analysis 写成 `DOC-0010`

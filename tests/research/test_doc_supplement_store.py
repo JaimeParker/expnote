@@ -46,7 +46,7 @@ def store():
             s.create_doc(
                 "DOC-0001",
                 round_id=ALPHA,
-                doc_kind="report",
+                doc_kind="document",
                 slug="main",
                 title="Main placeholder",
                 file_key=f"{ALPHA}/main.md",
@@ -55,7 +55,7 @@ def store():
             s.create_doc(
                 "DOC-0002",
                 round_id=ALPHA,
-                doc_kind="report",
+                doc_kind="document",
                 slug="child",
                 title="Child placeholder",
                 file_key=f"{ALPHA}/child.md",
@@ -64,7 +64,7 @@ def store():
             s.create_doc(
                 "DOC-0003",
                 round_id=BETA,
-                doc_kind="report",
+                doc_kind="document",
                 slug="cross",
                 title="Cross placeholder",
                 file_key=f"{BETA}/cross.md",
@@ -73,7 +73,7 @@ def store():
             s.create_doc(
                 "DOC-0004",
                 round_id=ALPHA,
-                doc_kind="note",
+                doc_kind="document",
                 slug="other",
                 title="Other placeholder",
                 file_key=f"{ALPHA}/other.md",

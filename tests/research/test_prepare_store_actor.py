@@ -18,9 +18,9 @@ from expnote.research.registry import open_project
 PID = "mockid"
 
 
-def _downgrade(path, version=29):
+def _downgrade(path, version=30):
     """Mark a current store as the schema before its last step; that step
-    (v29 -> v30) creates only what is missing and runs again on a current shape."""
+    (v30 -> v31) creates only what is missing and runs again on a current shape."""
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         conn.execute(
             "UPDATE meta SET value=? WHERE key='schema_version'", (str(version),)

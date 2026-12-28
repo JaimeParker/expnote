@@ -239,7 +239,8 @@ expnote methodology glossary retire TERM-0001 --quote "<the user's words>" --app
 用户执行的 `promote` 时才会被写出。
 
 ```bash
-expnote methodology doc new --from draft.md --kind report --slug warmup --title "…" --topic <topic> --apply --agent <model>
+expnote methodology doc template        # 主文档的提纲、每一节的写作说明，以及你的写作要求
+expnote methodology doc new --from draft.md --slug warmup --title "…" --topic <topic> --apply --agent <model>
 expnote methodology doc publish DOC-0001 --from draft-v2.md --amend|--new-version --note "…" --apply --agent <model>
 expnote methodology doc show DOC-0001 [--version 2 --lines]
 expnote methodology doc show DOC-0001 --annotations [--all-versions] --json
@@ -260,7 +261,7 @@ expnote methodology publish <tracked path> --from draft.md --apply --agent <mode
 ```
 
 已有记录版本的文档在修改时要说明修改的性质：`--amend` 就地修正当前版本（小修正或更正：
-版本号不变，它的批注、批次和附属文档都留在这个版本上，批注跟随修改移到原段落现在的位置），
+版本号不变，它的批注、批次和补充材料都留在这个版本上，批注跟随修改移到原段落现在的位置），
 `--new-version` 存为下一个版本（实质性改写）。两者都不给时，`doc publish`、
 `publish <已跟踪路径>`、`doc edit`、`doc record`（正文已变时）、`ev publish`、
 `res publish` 以及对已有批注的 Runs 文档执行的旧命令 `expnote doc update --body` 都会以
@@ -282,7 +283,8 @@ expnote methodology publish <tracked path> --from draft.md --apply --agent <mode
 说明中写明）。系统对已存页面元数据的写入会修正该页面：`ev label set` / `ev label commit`、
 frontmatter 状态写入（计划、执行和结果的状态转换）以及结果审阅；`plan reopen` 生成新版本。
 
-`--kind` 为 `summary`、`report` 或 `note`。编号和路径由命令分配；`DOC-` 编号稳定不变。
+主题里只有主文档及其补充材料（`--supplement`），一轮可以有任意多份主文档；旧的 `--kind`
+（`summary`、`report`、`note`）会被忽略，并给出警告 `DOC_KIND_RETIRED`。编号和路径由命令分配；`DOC-` 编号稳定不变。
 `doc write-revisions` 为缺少 `revisions/<sha>.md` 的已存正文写出该文件（否则旧代码读取
 时会出现 `DOC_TEXTS_MISSING`）。
 
@@ -307,21 +309,21 @@ Overview 文档（PLAN、exec-plan、result 或 Analysis）的正文，逐字节
 文档：对 Overview 文档（`topic_id` 为空）会以 `USAGE_BAD_VALUE`（退出码 `2`）干净拒绝，
 并指向 `methodology doc edit`（PLAN 或 Analysis）、`ev publish`（EV 或附录）或
 `res publish`（RES）。`doc supplement-add` 把补充材料追加到指定的父版本（必须给出
-`--version`）；`--supplement FILE`（可重复）把补充报告发布在父文档的编号之下
+`--version`）；`--supplement FILE`（可重复）把补充材料发布在父文档的编号之下
 （`DOC-0001/S01`，自己不占 `DOC` 编号）并绑定到下一个槽位，`--supplements-manifest YAML` 接受 `supplements: [{title, file} | {doc,
 version}, slot?]`，其中 `file` 路径相对清单文件。已有绑定绝不会被覆盖，至少需要一项
 补充材料，且不会隐式扫描。
 
-`doc supplement-move` 把一份已经单独发布的报告变成同一主题下另一份文档的补充材料：它绑定到
+`doc supplement-move` 把一份已经单独发布的文档变成同一主题下另一份文档的补充材料：它绑定到
 父文档当前版本的下一个槽位，id 从 `DOC-0003` 变为 `DOC-0001/S<nn>`（存储为
-`DOC-0001-S<nn>`）。标题、版本、批注和附件不变，已存的引用随之更新，旧 id 仍然指向它。
+`DOC-0001-S<nn>`）。父文档已经引用了它（`{doc, version}` 条目）时，沿用原来的槽位。标题、版本、批注和附件不变，已存的引用随之更新，旧 id 仍然指向它。
 试运行（退出码 `4`）列出新 id、槽位、每一列要改的行数、之后仍有效的旧 id、`doc` 计数器、
 提到旧 id 的文本（这些文本不会改写）以及 `planHash`；`--apply` 必须同时给出
 `--expected-plan-hash`，先在存储旁边写一份备份（`annotations.sqlite.ids-<hash>.bak`），
 再在一个事务里完成修改，并给出恢复备份的步骤。默认不再使用这个编号，`project ids` 也不会
-再给出它。`--release-number` 把编号还给下一份报告（仅当它是最后
-给出的编号），此后旧 id 指向那份新报告。以下情况会拒绝（`DOC_SUPPLEMENT_INVALID`，退出码
-`2`）：不是报告；已经被某个槽位绑定；自己有补充材料；父文档就是它自己、本身是补充材料、或
+再给出它。`--release-number` 把编号还给下一份文档（仅当它是最后
+给出的编号），此后旧 id 指向那份新文档。以下情况会拒绝（`DOC_SUPPLEMENT_INVALID`，退出码
+`2`）：已经是某份主文档的补充材料；自己有补充材料；父文档就是它自己、本身是补充材料、或
 属于另一个主题。
 
 ### 主题、轮次与一轮工作的收尾
@@ -339,10 +341,10 @@ expnote methodology turn check --json
 expnote methodology find "<words>"
 expnote methodology signatures [--set "…"] --apply
 expnote methodology root [--set /abs/path --move] [--clear] --apply
-expnote methodology promote --round N --apply
+expnote methodology promote --round N [--doc DOC-0042] --apply
 ```
 
-`promote --apply` 是用户的动作：它只在交互式终端或 Web UI 中运行。`round close`
+`promote` 复制已关闭一轮的主文档；有多份时必须用 `--doc` 指定要复制的。`promote --apply` 是用户的动作：它只在交互式终端或 Web UI 中运行。`round close`
 之后会写出导出包；未设置目录为 `WARN EXPORT_DIR_UNSET`，写入失败为
 `WARN EXPORT_FAILED`，两种情况轮次关闭都成立。
 
@@ -537,6 +539,11 @@ Finding，`plan close` 和 `plan advance --to closed` 都会被拒绝（`LOOP.NO
 plan/status 对照表。vault 项目放在 profile 的 `folders.analysis`（默认
 `analyses`）；受管理的 SQLite-carried 项目存入 `annotations.sqlite`，并以
 `@docs/<doc-id>.md` 的 Overview `analysis` 文档显示。
+
+每个创建页面的 `new` 命令都会返回 `writing`：`template` 是模板里关于怎么写这一页的说明
+（页面本身不包含它），`rules` 是用户为本项目写的写作要求（用户在 Web UI 里添加之前为空）。
+`methodology inbox` 在 `writingRules` 下列出同样的内容，`project brief` 在
+`methodology.writingRules` 下列出。
 
 一份分析可以归属于一个计划：`--plan` 写入页面的 `plan` 链接，之后计划页面和 `plan bundle`
 （`analyses` 部分）都会列出它。`results` 仍可列出其他计划的 Result。对已有页面，
@@ -1009,8 +1016,8 @@ vault 只被读取；id、键、收据和工作流状态都不变。
 
 | 页面 | id |
 |---|---|
-| 方法论报告、总结、topic 笔记 | `DOC-nnnn` |
-| 报告的补充材料 | `<报告>/S<nn>`（存储为 `<报告>-S<nn>`） |
+| 方法论主文档 | `DOC-nnnn` |
+| 主文档的补充材料 | `<主文档>/S<nn>`（存储为 `<主文档>-S<nn>`） |
 | 计划、执行、结果 | frontmatter 里的 id：`PLAN-001`、`PLAN-001-S1`、`RES-PLAN-001` |
 | evidence 页面及其附录 | `EV-<plan id>-<n>`、`EV-<plan id>-<n>-A`（之后是 `-A2`……） |
 | 没有计划的 evidence | `EV-nnnn` |

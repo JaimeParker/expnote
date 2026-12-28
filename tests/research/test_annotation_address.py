@@ -18,7 +18,7 @@ def seeded():
         store.create_doc(
             "DOC-0001",
             round_id="round",
-            doc_kind="report",
+            doc_kind="document",
             slug="test",
             title="Test",
             file_key="discussions/round/reports/01_test.md",
@@ -28,7 +28,7 @@ def seeded():
         store.create_doc(
             "DOC-0002",
             round_id="round",
-            doc_kind="note",
+            doc_kind="document",
             slug="other",
             title="Other",
             file_key="discussions/round/02_other.md",

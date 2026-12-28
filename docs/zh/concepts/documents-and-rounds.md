@@ -48,15 +48,19 @@ topic 用 `topic new` 创建。开启一轮会建立当前的工作包；不带 
 
 ## 文档与版本
 
-文档给讨论一个可读、可审阅的产物。它们用来起草总结或报告，也用来记录支撑后来的
-Ruling 或 Decision 的原文。
+文档给讨论一个可读、可审阅的产物。一个 topic 里只有两种内容：
 
-方法论文档有一个 `DOC-` 编号、种类、slug、标题、topic 和轮次。发布会把文档正文
+- **主文档**是你阅读和批注的内容：一个结论、一份设计、方法目前的状态。一轮可以有
+  任意多份主文档。
+- **补充材料**支撑某一份主文档：文献精读、核查、推导。它用 `--supplement FILE`
+  发布，列在主文档之下，并通过主文档引用（`DOC-0042/S01`）。
+
+主文档有一个 `DOC-` 编号、slug、标题、topic 和轮次。发布会把文档正文
 和一个不可变的版本存进方法记录库。发布 v2 之后 v1 仍然可读、可引用。
 
 ```bash
 expnote methodology doc new --project ppo --agent analyst-model \
-  --from notes/update-rule.md --kind summary --slug update-rule \
+  --from notes/update-rule.md --slug update-rule \
   --title "Update rule" --topic 20260105_trpo-to-ppo --apply
 expnote methodology doc publish DOC-0001 --project ppo --agent analyst-model \
   --from notes/update-rule-v2.md --note "Rewrite for both arms" --apply
@@ -73,7 +77,7 @@ expnote methodology doc diff DOC-0001 --from 1 --to 2
 `expnote methodology export --topic R --dest DIR --apply` 是选择范围的形式。包里
 包含 `METHODOLOGY.md`、`records.jsonl`、文档、版本、批注和校验和。
 
-提升是另一回事：`expnote methodology promote --apply` 把已关闭的一轮复制进研究
+提升是另一回事：`expnote methodology promote --apply` 把已关闭一轮的主文档（有多份时由你选定）复制进研究
 文件夹。这是交互式终端或 Web UI 里的**仅限用户**动作。agent 绝不能运行它，也
 不能绕过它。
 

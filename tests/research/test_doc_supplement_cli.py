@@ -121,11 +121,12 @@ def test_doc_new_repeatable_supplement_creates_independent_reports(project, tmp_
     assert all(s["owned"] is True and s["versionSeq"] == 1 for s in supplements)
     assert supplements[0]["title"] == "Alpha evidence"
     child_a, child_b = supplements[0]["docId"], supplements[1]["docId"]
-    # Each supplement is a report of the topic, stored under its parent's number.
+    # Each supplement is a document of the topic, stored under its parent's number.
     assert [child_a, child_b] == [f"{parent}-S01", f"{parent}-S02"]
     later = new_doc(tmp_path, "later", "Later.")["document"]["doc_id"]
     assert int(later[4:]) == int(parent[4:]) + 1  # they took no number
-    assert doc_row(child_a)["doc_kind"] == "report"
+    assert doc_row(child_a)["doc_kind"] == "document"
+    assert doc_row(child_a)["file_key"].split("/")[-2] == "supplements"
     assert doc_row(child_a)["topic_id"] == doc_row(parent)["topic_id"]
     # Default: not flattened into the parent text.
     assert "Alpha unique body." not in show(parent)["text"]

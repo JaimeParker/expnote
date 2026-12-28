@@ -406,6 +406,95 @@ def test_a_parent_with_supplements_that_have_numbers_of_their_own(world):
     assert round_docs(world) == [["DOC-0001", "DOC-0002"]]
 
 
+def pin(parent, version, slot, child, child_version=1):
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        doc_supplements.bind(
+            store, parent, version,
+            [{"slot": slot, "docId": child, "versionSeq": child_version,
+              "owned": False}],
+        )  # fmt: skip
+
+
+def settle(address):
+    """The user is done with the remark, which would hold a new version up."""
+    with AnnotationStore.open("mockid") as store, store.transaction():
+        note = resolve_annotation(store, address)
+        store.status(
+            note["id"], expected_version=note["version"], status="settled",
+            status_by="user",
+        )  # fmt: skip
+
+
+def slots(child):
+    return [
+        (r["parent_doc_id"], r["parent_version_seq"], r["slot_no"], r["owned"],
+         r["child_version_seq"])
+        for r in rows(
+            "SELECT * FROM doc_supplements WHERE child_doc_id=? "
+            "ORDER BY parent_doc_id, parent_version_seq, slot_no", child,
+        )
+    ]  # fmt: skip
+
+
+def test_a_document_the_parent_already_cites_keeps_its_slot(world):
+    """Cited by both versions of the parent, in another slot each time."""
+    pin("DOC-0002", 1, "S01", "DOC-0003")
+    pin("DOC-0002", 2, "S04", "DOC-0003")
+    data = move("DOC-0003", "DOC-0002")["data"]
+    assert (data["slot"], data["newId"]) == ("S04", "DOC-0002-S04")
+    assert data["problems"] == []
+    assert {r["table"] for r in data["rowsAdded"]} == {"doc_id_aliases"}
+    assert {"table": "doc_supplements", "column": "owned", "rows": 2} in data[
+        "rewrites"
+    ]
+    assert slots("DOC-0003") == [("DOC-0002", 1, 1, 0, 1), ("DOC-0002", 2, 4, 0, 1)]
+
+    apply("DOC-0003", "DOC-0002")
+    assert slots("DOC-0002-S04") == [
+        ("DOC-0002", 1, 1, 1, 1), ("DOC-0002", 2, 4, 1, 1)
+    ]  # fmt: skip
+    for ident in ("DOC-0003", "DOC-0002/S04", "DOC-0002/S01"):
+        assert current(ident) == "DOC-0002-S04", ident
+    assert round_docs(world) == [["DOC-0001", "DOC-0002"]]
+    refused("DOC-0002/S04", "DOC-0001", "already-supplement")
+
+
+def test_a_citation_by_another_document_stays_a_citation(world):
+    pin("DOC-0002", 2, "S01", "DOC-0003")
+    data = apply("DOC-0003", "DOC-0001")["data"]
+    assert data["newId"] == "DOC-0001-S02"
+    assert slots("DOC-0001-S02") == [
+        ("DOC-0001", 1, 2, 1, 1), ("DOC-0002", 2, 1, 0, 1)
+    ]  # fmt: skip
+
+
+def test_a_document_only_an_earlier_version_cites_takes_the_next_slot(world):
+    pin("DOC-0002", 1, "S01", "DOC-0003")
+    assert apply("DOC-0003", "DOC-0002")["data"]["newId"] == "DOC-0002-S02"
+    assert slots("DOC-0002-S02") == [
+        ("DOC-0002", 1, 1, 1, 1), ("DOC-0002", 2, 2, 1, 1)
+    ]  # fmt: skip
+
+
+def test_a_slot_that_holds_an_older_version_stays_on_it_and_says_so(world):
+    world.publish("DOC-0003", "Third text, revised.")
+    pin("DOC-0002", 2, "S01", "DOC-0003", 1)
+    done = apply("DOC-0003", "DOC-0002")
+    assert done["data"]["versionSeq"] == 1
+    assert [w["code"] for w in done["warnings"]] == ["SLOT_HOLDS_OLDER_VERSION"]
+    assert slots("DOC-0002-S01") == [("DOC-0002", 2, 1, 1, 1)]
+    # What the warning advises.
+    entry = "{slot: S01, doc: DOC-0002/S01, version: 2}"
+    assert entry in done["warnings"][0]["message"]
+    settle("DOC-0002/ANN-1")
+    manifest = world.scratch / "newer.yaml"
+    manifest.write_text(f"supplements:\n  - {entry}\n")
+    run("doc", "publish", "--new-version", "DOC-0002", "--from",
+        world.source("p3.md", "Parent 3."), "--supplements-manifest", str(manifest),
+        *AGENT, "--force-unread", "--apply")  # fmt: skip
+    assert slots("DOC-0002-S01")[-1] == ("DOC-0002", 3, 1, 1, 2)
+
+
 def test_the_backup_is_the_store_before_the_move(world):
     before = dump()
     planned = move("DOC-0002", "DOC-0001")["data"]["planHash"]
@@ -470,13 +559,7 @@ def test_the_parent_inherits_and_revises_the_moved_document(world):
     assert [(s["docId"], s["versionSeq"]) for s in listed] == [
         ("DOC-0001-S01", 1), ("DOC-0001-S02", 2)
     ]  # fmt: skip
-    # The user is done with the remark, which would hold a new version up.
-    with AnnotationStore.open("mockid") as store, store.transaction():
-        note = resolve_annotation(store, "DOC-0001/S02/ANN-1")
-        store.status(
-            note["id"], expected_version=note["version"], status="settled",
-            status_by="user",
-        )  # fmt: skip
+    settle("DOC-0001/S02/ANN-1")
     revised = world.source("second-v3.md", "Second text, third version.")
     added = world.source("later.md", "Later.", title="Later")
     done = run(
@@ -613,9 +696,9 @@ def refused(doc, parent, reason):
 
 def test_what_cannot_become_a_supplement_is_refused(world):
     run("topic", "new", OTHER, "--title", "Elsewhere", "--apply")
-    summary = world.source("s.md", "Summary.")
+    aside = world.source("s.md", "Aside.")
     run("doc", "new", "--topic", TOPIC, "--kind", "note", "--slug", "aside", "--title",
-        "Aside", "--from", summary, *AGENT, "--apply")  # fmt: skip
+        "Aside", "--from", aside, *AGENT, "--apply")  # fmt: skip
     assert world.new_doc("far", "Far away.", topic=OTHER)["doc_id"] == "DOC-0005"
     pin = world.scratch / "pin.yaml"
     pin.write_text("supplements:\n  - {doc: DOC-0003, version: 1}\n")
@@ -625,9 +708,8 @@ def test_what_cannot_become_a_supplement_is_refused(world):
 
     refused("DOC-0002", "doc-2", "same-document")
     refused("DOC-0001/S01", "DOC-0002", "already-supplement")
-    refused("DOC-0003", "DOC-0001", "already-supplement")  # pinned, not owned
     refused("DOC-0002", "DOC-0001", "has-supplements")
-    refused("DOC-0004", "DOC-0001", "not-a-report")
+    move("DOC-0004", "DOC-0001", code=4)  # what was a note is a document too
     refused("DOC-0005", "DOC-0001/S01", "parent-is-supplement")
     refused("DOC-0005", "DOC-0001", "another-topic")
     # A document that is only cited by another one is still a parent.
@@ -645,7 +727,7 @@ def test_a_project_page_is_neither_moved_nor_a_parent(world):
     recorded = invoke("methodology", "doc", "record", "PLAN-900", "--apply", "--json")
     assert recorded.exit_code == 0, recorded.output
     plan = rows("SELECT * FROM discussion_docs WHERE doc_kind='plan'")[-1]["doc_id"]
-    refused(plan, "DOC-0001", "not-a-report")
+    refused(plan, "DOC-0001", "not-methodology")
     refused("DOC-0003", plan, "parent-not-methodology")
 
 

@@ -71,6 +71,7 @@ def _methodology(view: ProjectView) -> tuple[dict, list[dict]]:
         "status": None,
         "queue": None,
         "inbox": None,
+        "writingRules": [],
         "topics": [],
     }
     if not store_path(view.project_id).is_file():
@@ -100,6 +101,7 @@ def _methodology(view: ProjectView) -> tuple[dict, list[dict]]:
             "review": len(inbox["review"]),
             "cursor": inbox["cursor"],
         },
+        "writingRules": inbox["writingRules"],
         "topics": topics,
     }
     return summary, warnings

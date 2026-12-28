@@ -14,7 +14,7 @@ def seeded():
         store.create_doc(
             "DOC-0001",
             round_id="round",
-            doc_kind="report",
+            doc_kind="document",
             slug="test",
             title="Test",
             file_key="discussions/round/reports/01_test.md",
@@ -72,28 +72,20 @@ def test_batch_publish_locks_text_and_inbox_ack():
             store.conn.execute('UPDATE annotation_replies SET body="changed"')
 
 
-def test_single_summary_and_version_immutable():
+def test_a_round_holds_several_main_documents_and_versions_are_immutable():
     with seeded() as store:
         with store.transaction():
-            store.create_doc(
-                "summary",
-                round_id="round",
-                doc_kind="summary",
-                slug="summary",
-                title="Summary",
-                file_key="summary.md",
-                sha256="def",
-            )
-        with pytest.raises(sqlite3.IntegrityError), store.transaction():
-            store.create_doc(
-                "other",
-                round_id="round",
-                doc_kind="summary",
-                slug="other",
-                title="Other",
-                file_key="other.md",
-                sha256="def",
-            )
+            for ident in ("DOC-0002", "DOC-0003"):
+                store.create_doc(
+                    ident,
+                    round_id="round",
+                    doc_kind="document",
+                    slug=ident.lower(),
+                    title="Another main document",
+                    file_key=f"{ident}.md",
+                    sha256="def",
+                )
+        assert {d["round_no"] for d in store.rows("discussion_docs")} == {1}
         with pytest.raises(sqlite3.IntegrityError):
             store.conn.execute('UPDATE doc_versions SET sha256="changed"')
 

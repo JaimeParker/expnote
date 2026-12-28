@@ -189,7 +189,7 @@ The built-in `ppo` project is standalone (`layout: managed`, `carrier: sqlite`);
 its documents are SQLite-carried, each shown by its own id (`PLAN-001`). It begins
 at Methodology topic `20260105_trpo-to-ppo`. Round 1 is a documents round and
 contains `DOC-0001` ("Update rule"), whose first version was reviewed and
-rewritten as v2, and `DOC-0002`, the round summary.
+rewritten as v2, and `DOC-0002`, which sums up the round.
 
 Publishing `BAT-0001` attached two user annotations to the exact document:
 "Both arms should sit in one plan, not two." became `RUL-0001`,

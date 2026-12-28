@@ -19,6 +19,7 @@ from expnote.research.annotation_store import (
     methodology_rows,
 )
 from expnote.research.decision_export import sha256_bytes
+from expnote.research.doc_kinds import METHODOLOGY_DOC, RETIRED_DOC_KINDS
 from expnote.research.errors import ResearchError
 from expnote.research.writeback import (
     _append_audit,
@@ -1244,6 +1245,12 @@ def _hold_batches_as_history(store) -> None:
 
 def _insert_row(store, table, row) -> None:
     """Report invalid columns and constraint violations as bundle errors."""
+    if (
+        table == "discussion_docs"
+        and row.get("doc_kind") in RETIRED_DOC_KINDS
+        and int(store.meta_get("schema_version") or 1) >= 31
+    ):
+        row = {**row, "doc_kind": METHODOLOGY_DOC}  # a backup from before v31
     try:
         store.insert(table, row)
     except (ValueError, sqlite3.IntegrityError) as error:

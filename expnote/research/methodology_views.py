@@ -405,7 +405,7 @@ def raised_in_topic(store, context, topic):
         "SELECT DISTINCT src FROM links WHERE rel='raised-in' "
         "AND removed_at IS NULL AND (dst=? OR dst IN "
         "(SELECT doc_id FROM discussion_docs WHERE topic_id=? "
-        "AND doc_kind IN ('summary','report','note')) OR dst IN "
+        "AND doc_kind IN ('document','summary','report','note')) OR dst IN "
         "(SELECT id FROM annotations WHERE topic_id=?))"
     )
     raised = _ids(store, raised_sql + " ORDER BY src", topic, topic, topic)
@@ -414,7 +414,7 @@ def raised_in_topic(store, context, topic):
         store,
         "SELECT text_id FROM ruling_texts WHERE proposed_in=? OR proposed_in IN "
         "(SELECT doc_id FROM discussion_docs WHERE topic_id=? "
-        "AND doc_kind IN ('summary','report','note')) "
+        "AND doc_kind IN ('document','summary','report','note')) "
         f"OR rec_id IN ({raised_sql}) ORDER BY text_id",
         topic,
         topic,

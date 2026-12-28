@@ -373,7 +373,7 @@ def test_every_runs_static_file_obeys_the_csp_rules_including_nested_ones():
         selectors = re.findall(r"(?m)^\s{2}([^\s@/}][^{]*)\{", inside)
         assert selectors, ("no rules found", path.name)
         for selector in selectors:
-            for part in selector.split(","):
+            for part in re.split(r",(?![^(]*\))", selector):  # not in :is(a, b)
                 assert part.strip().startswith(
                     (".runs-view", ".runs-modal-backdrop")
                 ), (path.name, part)

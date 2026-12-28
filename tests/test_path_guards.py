@@ -1,9 +1,9 @@
 """Path guards: one shared leaf module, and every feature that uses it.
 
 Covers `expnote.path_guard` itself, file symlinks in the research index, the
-registry's realpath containment, demo deletion safety, topic import and
-`summary scaffold --write`, run-media roots, Markdown projection containment,
-the fail-closed research-vault check, `run rename` and `workspace pack`.
+registry's realpath containment, demo deletion safety, topic import,
+run-media roots, Markdown projection containment, the fail-closed
+research-vault check, `run rename` and `workspace pack`.
 All content is synthetic; the project id is `mockid`.
 """
 
@@ -469,7 +469,7 @@ def test_demo_remove_refuses_when_its_own_workspace_dir_is_a_symlink(tmp_path):
     assert (victim / "keep.txt").is_file()
 
 
-# ---- topic import and `summary scaffold --write` ----
+# ---- topic import ----
 
 
 def discuss(*args, code=0):
@@ -504,44 +504,6 @@ def test_topic_import_refuses_a_symlinked_markdown_file(tmp_path):
     assert secret.read_text(encoding="utf-8").startswith("# Secret")
     (source / "12_leak.md").unlink()
     discuss("import", source, "--topic", "toy", "--apply")
-
-
-def _imported_topic(tmp_path: Path) -> Path:
-    registered_vault(tmp_path)
-    discuss("import", topic_source(tmp_path), "--topic", "toy", "--apply")
-    from expnote.research.registry import open_project
-    from expnote.research.storage_paths import document_dir
-
-    context = open_project("mockid")
-    return document_dir(context.resolved, context.profile, "discuss") / "toy"
-
-
-def scaffold(write_to: str, code: int):
-    return discuss(
-        "summary", "scaffold", "--model", "m", "--dispatcher", "d",
-        "--write", write_to, code=code,
-    )  # fmt: skip
-
-
-def test_scaffold_write_stays_inside_the_topic_folder(tmp_path):
-    topic = _imported_topic(tmp_path)
-    escape = topic.parent.parent / "escape.md"
-    absolute = tmp_path / "absolute.md"
-    outside = tmp_path / "outside-dir"
-    outside.mkdir()
-    (topic / "linked").symlink_to(outside, target_is_directory=True)
-    (topic / "taken.md").write_text("mine", encoding="utf-8")
-    (topic / "dangling.md").symlink_to(tmp_path / "planted.md")
-    for target in ("../../escape.md", str(absolute), "linked/x.md", "dangling.md"):
-        error = scaffold(target, 2)["error"]
-        assert error["code"] == "USAGE_BAD_PATH", target
-    assert scaffold("taken.md", 5)["error"]["code"] == "CONFLICT"
-    assert not escape.exists() and not absolute.exists()
-    assert not (outside / "x.md").exists() and not (tmp_path / "planted.md").exists()
-    assert (topic / "taken.md").read_text(encoding="utf-8") == "mine"
-    written = scaffold("sub/12_summary.md", 0)["data"]["written"]
-    assert Path(written) == topic.resolve() / "sub" / "12_summary.md"
-    assert Path(written).is_file()
 
 
 # ---- run-media roots and serving ----
@@ -1231,69 +1193,6 @@ def test_a_dangling_registry_symlink_is_not_a_missing_registry(projection, tmp_p
         research_vault_overlapping(vault)
     with pytest.raises(ProjectionDisabled, match="registry"):
         sync_markdown(vault, state_dir=state)
-
-
-# ---- discussion topic folders ----
-
-
-def test_scaffold_refuses_a_symlinked_topic_folder(tmp_path):
-    topic = _imported_topic(tmp_path)
-    moved = topic.parent / "toy-real"
-    topic.rename(moved)
-    outside = tmp_path / "outside-topic"
-    shutil.copytree(moved, outside)
-    topic.symlink_to(outside, target_is_directory=True)
-    error = scaffold("12_summary.md", 2)["error"]
-    assert error["code"] == "USAGE_BAD_PATH"
-    assert not (outside / "12_summary.md").exists()
-    # without --write the scaffold read refuses the linked folder as well
-    result = invoke(
-        "discuss", "summary", "scaffold", "--model", "m", "--dispatcher", "d", "--json"
-    )
-    assert result.exit_code != 0
-
-
-def test_scaffold_report_reads_never_follow_symlinks(tmp_path):
-    topic = _imported_topic(tmp_path)
-    secret = write(tmp_path / "private" / "secret.md", "# Secret report\n\nprivate\n")
-    reports = topic / "reports"
-    reports.mkdir(exist_ok=True)
-    (reports / "20_leak.md").symlink_to(secret)
-    result = invoke(
-        "discuss", "summary", "scaffold", "--model", "m", "--dispatcher", "d", "--json"
-    )
-    body = json.loads(result.stdout)
-    assert result.exit_code != 0, result.output
-    assert body["error"]["code"] == "CONFLICT"
-    assert "20_leak.md" in body["error"]["message"]
-    assert "Secret report" not in result.stdout
-
-
-def test_scaffold_write_maps_exclusive_create_failures(tmp_path, monkeypatch):
-    topic = _imported_topic(tmp_path)
-    real_open = os.open
-
-    def racing_open(path, flags, *args, **kwargs):
-        if str(path).endswith("race.md"):
-            if flags & os.O_EXCL:
-                write(Path(path), "someone else won the race")
-                raise FileExistsError(17, "File exists", str(path))
-        return real_open(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", racing_open)
-    assert scaffold("race.md", 5)["error"]["code"] == "CONFLICT"
-    assert (topic / "race.md").read_text(encoding="utf-8") == (
-        "someone else won the race"
-    )
-
-    def failing_open(path, flags, *args, **kwargs):
-        if str(path).endswith("denied.md"):
-            raise PermissionError(13, "Permission denied", str(path))
-        return real_open(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", failing_open)
-    error = scaffold("denied.md", 5)["error"]
-    assert error["code"] == "STORAGE_PATH" and "denied.md" in error["message"]
 
 
 # ---- workspace pack: links, traversal errors, sidecars, destination ----

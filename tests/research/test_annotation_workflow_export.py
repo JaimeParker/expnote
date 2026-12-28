@@ -70,7 +70,7 @@ def seeded():
     conn.execute(
         "INSERT INTO discussion_docs(doc_id, topic_id, doc_kind, slug, title,"
         " file_key, seq, disk_sha256, current_version_seq, current_sha256,"
-        " created_at, updated_at) VALUES ('DOC-1', 'toy-topic', 'summary',"
+        " created_at, updated_at) VALUES ('DOC-1', 'toy-topic', 'document',"
         " 'toy', 'Invented', 'toy-1', 1, ?, 1, ?, ?, ?)",
         (BODY_SHA, BODY_SHA, AT, AT),
     )

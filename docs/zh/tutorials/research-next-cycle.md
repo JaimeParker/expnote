@@ -549,38 +549,72 @@ applied 1 change(s)
 ```
 
 把综合写成 Analysis 正文（不含 `---` 前置信息块）到 `$T/analysis-body.md`：
-保留命令生成的 `Results compared` 表，并填好其他章节。
+保留命令生成的 `Results compared` 表，并填好其他章节。命令还会给出每一节怎么写
+（`how to write this page`）以及你添加过的写作要求，动笔前先读。
 
 ```markdown
-# Analysis: Clip epsilon sweep synthesis
+# Clip epsilon sweep synthesis
 
-## Question this analysis answers
+## 1. Introduction
 
-这次 epsilon sweep 是否改变下一次比较应如何解读 trust-region target？
+PLAN-001 比较了 TRPO 与 PPO-clip，PLAN-002 扫描了 PPO-clip 的 clip 范围。本页回答：
+这次扫描是否改变下一次比较应如何解读 trust-region target？没有改变：两轮循环里
+mean KL 都低于目标。
 
-## Results compared
+**Results compared**
 
 | Result | Plan | Verdict/status |
 |---|---|---|
 | [[RES--PLAN-001 Two-arm readout]] | [[PLAN-001--TRPO vs PPO-clip baseline]] | confirmed |
 | [[RES--PLAN-002 Epsilon sweep readout]] | [[PLAN-002--Clip epsilon ablation]] | confirmed |
 
-## Synthesis
+## 2. Preliminary
 
-两个已确认 Result 都是合成的玩具读数。RES-PLAN-001 让 PPO-clip 保持在 TRPO 的
-seed 波动范围内，mean KL 低于 trust-region target。RES-PLAN-002 用一个 clip 范围
-对 eps3 sweep 重复了检查，同样让 mean KL 保持在目标以下。跨这两轮循环，
-trust-region target 读起来是一个稳定的预注册阈值，而不是随臂改变而移动的量。
+### 2.1 名称与符号
 
-## Consequences for methodology
+| 名称或符号 | 含义 |
+|---|---|
+| $\bar D$ | 一次 policy 更新的 mean KL，见式 (1) |
+| trust-region target | 预注册的 $\bar D$ 上限 |
+
+### 2.2 公式
+
+$$
+\bar D = \mathbb E_t\left[\mathrm{KL}\left(\pi_{\rm old}(\cdot\mid s_t)\,\Vert\,\pi_{\rm new}(\cdot\mid s_t)\right)\right] \tag{1}
+$$
+
+## 3. Main Conclusion
+
+trust-region target 是一个稳定的预注册阈值：换算法、换 clip 范围时它都成立。两个
+Result 都是合成的玩具读数，所以这里只描述这些 run。
+
+### 3.1 换算法时目标成立
+
+PPO-clip 保持在 TRPO 的 seed 波动范围内，$\bar D$ 低于目标（RES-PLAN-001）。
+
+### 3.2 换 clip 范围时目标成立
+
+eps3 sweep 同样让 $\bar D$ 保持在目标以下（RES-PLAN-002）。它只覆盖一个 clip 范围。
+
+## 4. Discussion and Future Work
+
+### 4.1 对已有方法的影响
 
 结果支持让 `DSN-0001` 和 `DSN-0002` 保持已决定，并把下一臂结果记录到 Blueprint
-（修订 3）上。`RSK-0001` 仍未关闭：固定 clip 范围在更长的 run 上仍可能漂移，所以
-下一轮循环检验 `QST-0003`。
+（修订 3）上。`RSK-0001` 仍未关闭：固定 clip 范围在更长的 run 上仍可能漂移。
 
-## Open questions
+### 4.2 未决问题
 
-固定 clip 范围在更长的 run 上会不会漂移出 trust region？
+固定 clip 范围在更长的 run 上会不会漂移出 trust region？下一轮循环用 `QST-0003`
+检验。
+
+## 5. Appendix
+
+没有补充。
+
+## 6. Changes
+
+- 第一版。
 ```
 
 ```bash
@@ -600,15 +634,15 @@ $ expnote methodology doc edit "Analysis--Clip epsilon sweep synthesis" ... --ap
 
 ```bash
 expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" \
-  --project ppo --lines 1:24
+  --project ppo --lines 1:10
 ```
 
 ```console
-$ expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" --project ppo --lines 1:24
+$ expnote methodology doc show "Analysis--Clip epsilon sweep synthesis" --project ppo --lines 1:10
 {
   "doc_id": "DOC-0014",
   "file_key": "@docs/DOC-0014.md",
-  "text": "1: ---\n2: schema: 3\n3: type: research-analysis\n...\n22: ## Synthesis\n\n24: Both confirmed Results are synthetic toy readouts. RES-PLAN-001 kept PPO-clip",
+  "text": "1: ---\n2: schema: 3\n3: type: research-analysis\n...\n10: ## 1. Introduction\n...",
   "versionSeq": 2
 }
 ```

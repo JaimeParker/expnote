@@ -10,6 +10,7 @@ import { ROW_IDS, SECTION_DATA, rowsNode, shortPath, viewStateControl } from "/r
 import { wireTemplates } from "/research/templates.js";
 import { wireThemeEditor } from "/research/theme-editor.js";
 import { h, icon, route } from "/research/ui.js";
+import { wireWritingRules } from "/research/writing-rules.js";
 
 export const GROUPS = [
   { id: "personal", sections: ["general", "appearance", "typography", "avatars", "defaults"] },
@@ -21,7 +22,7 @@ export const GROUPS = [
 const rowKeys = (section) => (ROW_IDS[section] || []).map((id) => `common.settings.row.${id}`);
 const DOC_KINDS = ["plan", "evidence", "result", "analysis", "runsDoc"].map((kind) => `core.docCaps.kind.${kind}`);
 const SWITCH_KEYS = ["core.docCaps.switch.annotate", "core.docCaps.switch.edit", ...DOC_KINDS];
-const TEMPLATE_KEYS = ["plan", "exec", "ev", "appendix", "res"].map((kind) => `core.templates.title.${kind}`);
+const TEMPLATE_KEYS = ["plan", "exec", "ev", "appendix", "res", "analysis", "methodology"].map((kind) => `core.templates.title.${kind}`);
 
 // What each section is called and holds: the search reads these in the current language.
 const SECTION_META = {
@@ -32,7 +33,7 @@ const SECTION_META = {
   defaults: { scopes: ["user"], keys: [...SWITCH_KEYS, "common.settings.researchTemplates", ...TEMPLATE_KEYS] },
   overview: { scopes: ["project"], keys: rowKeys("overview") },
   documents: { scopes: ["project"], keys: SWITCH_KEYS },
-  templates: { scopes: ["project"], keys: ["core.templates.document", "core.templates.useForNew", ...TEMPLATE_KEYS] },
+  templates: { scopes: ["project"], keys: ["core.writingRules.title", "core.templates.document", "core.templates.useForNew", ...TEMPLATE_KEYS] },
   agents: { scopes: ["project"], keys: rowKeys("agents") },
   sources: { scopes: ["project", "user"], keys: rowKeys("sources") },
   "semantic-search": { scopes: ["user"], keys: rowKeys("semantic-search") },
@@ -158,7 +159,11 @@ export function wireSettings({ api, post, put, onApply }) {
     noProject[id] = bound("p", { class: "muted", hidden: true }, "common.settings.openProject");
   }
   bodies.documents.append(noProject.documents, projectDocs);
-  bodies.templates.append(noProject.templates, projectTemplates);
+  const projectRules = h("div", { class: "settings-block" });
+  bodies.templates.append(noProject.templates,
+    bound("h3", null, "core.writingRules.title"), projectRules,
+    bound("h3", null, "core.templates.docTemplates"), projectTemplates);
+  const writingRules = wireWritingRules({ panel: projectRules, api, post });
 
   const globalDocuments = wireDocumentSettings({ panel: defaultDocs, api, put, scope: "global" });
   const projectDocuments = wireDocumentSettings({ panel: projectDocs, api, put, scope: "project" });
@@ -300,6 +305,7 @@ export function wireSettings({ api, post, put, onApply }) {
 
   function resetProject() {
     projectEditor.reset();
+    writingRules.reset();
     globalEditor.reset();
     projectDocuments.reset();
   }
@@ -312,7 +318,7 @@ export function wireSettings({ api, post, put, onApply }) {
     else if (section === "avatars") avatars.open();
     else if (section === "defaults") { globalDocuments.open(); globalEditor.open(project); }
     else if (section === "documents" && project) projectDocuments.open(project);
-    else if (section === "templates" && project) projectEditor.open(project);
+    else if (section === "templates" && project) { writingRules.open(project); projectEditor.open(project); }
   }
 
   // ---- unsaved editors ------------------------------------------------------------------------
@@ -325,7 +331,14 @@ export function wireSettings({ api, post, put, onApply }) {
         discard: () => theme.cancel(),
       };
     }
-    const editor = section === "templates" ? projectEditor : section === "defaults" ? globalEditor : null;
+    if (section === "templates") {
+      return {
+        dirty: () => projectEditor.dirty() || writingRules.dirty(),
+        canDiscard: () => projectEditor.canDiscard() && writingRules.canDiscard(),
+        discard: () => { projectEditor.reset(); writingRules.reset(); },
+      };
+    }
+    const editor = section === "defaults" ? globalEditor : null;
     return editor && { dirty: () => editor.dirty(), canDiscard: () => editor.canDiscard(), discard: () => editor.reset() };
   };
 

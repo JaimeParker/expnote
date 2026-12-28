@@ -1050,6 +1050,9 @@ class MethodologyDoc(AnnotatableDoc):
             "round_id": doc.get("topic_id"),
             "html": rendered,
             "revisionHtml": revisions,
+            "role": doc_supplements.shown_kind(
+                doc, doc_supplements.owned_ids(store)
+            ),
             "supplements": supplements,
             "attachments": attachments.listing(self.view, self.doc_id, version=seq),
             "supplementParents": doc_supplements.parents_for(store, self.doc_id, seq),

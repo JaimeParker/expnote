@@ -806,8 +806,12 @@ def test_old_page_writes_are_retired(tmp_path):
     assert client.get("/api/research/projects/mockid/home").status_code == 200
 
 
-def test_promote_copies_only_the_summary(tmp_path):
-    from test_discussion_root import _closed_round_with_summary, setup_external
+def test_promote_copies_only_the_chosen_document(tmp_path):
+    from test_discussion_root import (
+        _closed_round_with_summary,
+        _summary_doc,
+        setup_external,
+    )
 
     _vault, _proj, external = setup_external(tmp_path)
     _closed_round_with_summary(tmp_path, external)
@@ -821,7 +825,9 @@ def test_promote_copies_only_the_summary(tmp_path):
     client, headers = web()
     base = "/api/research/projects/mockid/discussions"
     applied = client.post(
-        f"{base}/topics/promo/rounds/{closed}/promote", headers=headers, json={}
+        f"{base}/topics/promo/rounds/{closed}/promote",
+        headers=headers,
+        json={"docs": [_summary_doc()]},
     ).json()
     assert applied["ok"], applied
     settled = _proj / "discussions-settled"

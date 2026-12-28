@@ -2043,6 +2043,16 @@ def deviation_close(
 # ---- new notes ---------------------------------------------------------------
 
 
+def _with_writing(view: ProjectView, plan: writes.WritePlan, *kinds: str):
+    """Add `writing` to what `new` answers: the template's notes on how to write
+    the page (the page itself leaves them out) and the user's writing rules."""
+    from expnote.research import writing_rules
+
+    plan.data["writing"], warnings = writing_rules.handout(view.context, *kinds)
+    plan.warnings.extend(warnings)
+    return plan
+
+
 @new_app.command("plan")
 def new_plan(
     plan_id: Annotated[str, typer.Option("--id", help="Plan id.")],
@@ -2055,7 +2065,11 @@ def new_plan(
     """Create a plan page from the template."""
     run_write(
         "new plan",
-        lambda view: newnote.plan_new_plan(view, plan_id=plan_id, title=title),
+        lambda view: _with_writing(
+            view,
+            newnote.plan_new_plan(view, plan_id=plan_id, title=title),
+            "plan",
+        ),
         project=project,
         apply=apply,
         no_quiet=no_quiet,
@@ -2086,8 +2100,12 @@ def new_exec(
     """Create an exec-plan from the template."""
     run_write(
         "new exec",
-        lambda view: newnote.plan_new_exec(
-            view, plan_id=plan_id, stage=stage, title=title, exec_id=exec_id
+        lambda view: _with_writing(
+            view,
+            newnote.plan_new_exec(
+                view, plan_id=plan_id, stage=stage, title=title, exec_id=exec_id
+            ),
+            "exec",
         ),
         project=project,
         apply=apply,
@@ -2111,8 +2129,12 @@ def new_ev(
     """Create an evidence page and its appendix twin."""
     run_write(
         "new ev",
-        lambda view: newnote.plan_new_ev(
-            view, plan_id=plan_id, title=title, exec_ident=exec_plan
+        lambda view: _with_writing(
+            view,
+            newnote.plan_new_ev(
+                view, plan_id=plan_id, title=title, exec_ident=exec_plan
+            ),
+            "ev", "appendix",
         ),
         project=project,
         apply=apply,
@@ -2137,7 +2159,11 @@ def new_res(
     """
     run_write(
         "new res",
-        lambda view: newnote.plan_new_res(view, plan_id=plan_id, title=title),
+        lambda view: _with_writing(
+            view,
+            newnote.plan_new_res(view, plan_id=plan_id, title=title),
+            "res",
+        ),
         project=project,
         apply=apply,
         no_quiet=no_quiet,
@@ -2170,8 +2196,12 @@ def new_analysis(
     """
     run_write(
         "new analysis",
-        lambda view: newnote.plan_new_analysis(
-            view, results=results or [], title=title, owner_plan=plan_id
+        lambda view: _with_writing(
+            view,
+            newnote.plan_new_analysis(
+                view, results=results or [], title=title, owner_plan=plan_id
+            ),
+            "analysis",
         ),
         project=project,
         apply=apply,

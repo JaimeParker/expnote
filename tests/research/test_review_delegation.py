@@ -8,6 +8,7 @@ import json
 import sqlite3
 
 import pytest
+from old_schema import as_v30
 from test_discussion_v3 import (
     P,
     _relay_state,
@@ -404,6 +405,7 @@ def test_v11_store_keeps_its_queue(tmp_path):
     imported(tmp_path)
     command("relay", "--quote", "a remark", "--adds", "a note", "--apply")
     path = store_path("mockid")
+    as_v30(path)
     with sqlite3.connect(path) as conn:
         conn.execute("DROP TABLE review_delegation")
         conn.execute("ALTER TABLE review_flags DROP COLUMN delegated_at")
