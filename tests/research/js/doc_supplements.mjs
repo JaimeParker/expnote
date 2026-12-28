@@ -215,6 +215,8 @@ async function loadDoc(env, params = '') {
   assert.ok(head.byClass('chip').some(c => c.textContent === 'DOC-0047/S01'), 'level alias chip in header');
   const banner = page.node.byClass('discuss-supplement-source')[0];
   assert.ok(banner, 'source banner for directly opened supplement');
+  const order = page.node.children;
+  assert.ok(order.indexOf(banner) < order.findIndex(n => n.byClass('doc-main').length), 'the source is named above the text, not under the page');
   assert.match(banner.textContent, /DOC-0047\/S01/); assert.match(banner.textContent, /Main report/);
   const back = banner.byClass('discuss-supplement-back')[0];
   assert.equal(back.getAttribute('href'), '#/p/mockid/methodology/doc/DOC-0047?v=1', 'back to the original parent version');

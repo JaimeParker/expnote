@@ -83,7 +83,7 @@ assert.equal(documentView.byClass('annotation-activity-panel').length,0);
 const indexed=(await discussionsPage({...ctx,kind:'document',api:async()=>({data:{...docs[0],round_id:'round',versionSeq:1,current_version_seq:2,versions:[{version_seq:1},{version_seq:2}],html:'<p>Body</p>',annotationIndex:[{annotation_id:'ANN-0001',section:['Answer']}],attachments:[{name:'fig.png',role:'figure',size:10,href:'/f',available:true}]}})})).node;
 assert.equal(indexed.byClass('discussion-annotation-index').length,1);
 assert.equal(indexed.byClass('discussion-archived').length,1);
-{const files=indexed.query(n=>n.getAttribute?.('id')==='attachments');assert.equal(files.length,1);assert.equal(indexed.byClass('doc-main')[0].children.at(-1),files[0],'methodology attachments end the reading column');}
+{const files=indexed.query(n=>n.getAttribute?.('id')==='attachments');assert.equal(files.length,1);const foot=indexed.byClass('doc-main')[0].children.at(-1);assert.equal(foot,indexed.byClass('doc-foot')[0],'the foot ends the reading column');assert.equal(foot.children.at(-1),files[0],'methodology attachments are a row of it');assert.ok(foot.byClass('discussion-annotation-index').length,'the annotation index too');}
 {const kids=indexed.children.map(n=>(n.getAttribute('class')||'').split(/\s+/)),at=kids.findIndex(c=>c.includes('discussion-archived'));assert.ok(at>0&&kids[at-1].includes('doc-version-toolbar'),'the archived banner sits under the version toolbar');}
 assert.match(indexed.textContent,/ANN-0001 → Answer/);
 assert.doesNotMatch(toHtml(indexed),/\[object (?:Object|HTMLElement)\]/);

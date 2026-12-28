@@ -425,6 +425,35 @@ details[open] > .fold-head::before { transform: rotate(45deg); }
 .fold-head h2 { font-size: 1rem; }
 .fold-body { padding: 0 0 12px; min-width: 0; }
 .panel-body > .fold:first-child { border-top: 0; }
+/* factRow(): a section with one short value, or nothing in it. */
+.fold-fact { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 16px; padding: 10px 0; }
+.fold-fact > h2 { font-size: 1rem; flex: none; }
+.fold-value { min-width: 0; color: var(--muted); font-size: var(--font-secondary); text-align: end; overflow-wrap: anywhere; }
+/* docFoot(): what a document page puts under its text. A grouped list, as wide as the text
+   column (it follows --measure like the paragraphs): one card, one row per section, hairlines
+   inset to the text, the disclosure arrow at the row's end. */
+.doc-foot {
+  --foot-pad: 16px;
+  max-inline-size: var(--measure); margin: 40px auto 4px; overflow: clip;
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 12px;
+}
+.doc-foot > .fold { position: relative; border-top: 0; }
+.doc-foot > * + *::after { content: ""; position: absolute; inset: 0 0 auto var(--foot-pad); border-top: 1px solid var(--rule); }
+.doc-foot > .fold > .fold-head, .doc-foot > .fold-fact { min-block-size: 44px; padding: 9px var(--foot-pad); align-items: center; }
+.doc-foot > .fold > .fold-head { gap: 10px; }
+.doc-foot > .fold > .fold-head > h2, .doc-foot > .fold-fact > h2 { font-size: var(--font-secondary); font-weight: 550; line-height: 1.4; }
+.doc-foot > .fold > .fold-head > .count { margin: 0 0 0 auto; font-size: var(--font-secondary); }
+.doc-foot > .fold > .fold-head::before { order: 1; margin: 0 2px 0 0; opacity: .65; }
+.doc-foot > .fold > .fold-head:not(:has(> .count))::before { margin-inline-start: auto; }
+.doc-foot > .fold > .fold-head:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.doc-foot > .fold > .fold-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 11px; }
+.doc-foot > .fold > .fold-body { padding: 2px var(--foot-pad) 14px; font-size: var(--font-secondary); }
+.doc-foot > .fold > .fold-body > :last-child { margin-block-end: 0; }
+.doc-foot > p { position: relative; margin: 0; padding: 10px var(--foot-pad); }
+.doc-foot .attachments li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .3em; }
+.doc-foot .attachments li > :first-child:not(.muted) { margin-inline-end: auto; }
+.doc-foot > .fold > .fold-body .xt { margin-inline: 0; }
+.doc-foot .empty { border: 0; padding: 0; margin: 0; text-align: start; background: none; }
 
 /* ---- lists and rows ------------------------------------------------------------------------------ */
 .drow { display: grid; grid-template-columns: 3.3em minmax(0, 1fr); gap: 0 10px; padding: var(--row-pad) 0; border-top: 1px solid var(--rule); }
@@ -450,7 +479,7 @@ a.todo-msg:hover { color: var(--accent); }
 .related-group + .related-group { margin-top: 8px; }
 .plain-rows li { padding: var(--row-pad) 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 .plain-rows li:first-child { border-top: 0; }
-.findings li, .flags li { padding: 6px 0 6px 10px; border-left: 3px solid var(--rule); margin-bottom: 6px; }
+.findings li, .flags li { padding: 6px 0 6px 10px; border-left: 3px solid var(--rule); margin-bottom: 6px; overflow-wrap: anywhere; }
 .flags li[data-tone="warn"] { border-left-color: var(--amber); }
 .flags li[data-tone="bad"] { border-left-color: var(--red); }
 .flags li[data-tone="ok"] { border-left-color: var(--green); }
@@ -955,13 +984,6 @@ a.hit-title:hover { color: var(--accent); }
 }
 
 /* ---- notes and health ------------------------------------------------------------------------------------------- */
-.note-grid { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); align-items: start; }
-.note-main { min-width: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md); padding: calc(var(--panel-block-pad) + 6px) calc(var(--panel-inline-pad) + 10px); }
-.note-aside { min-width: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-md); padding: 4px 18px; }
-@media (min-width: 1100px) {
-  .note-grid { grid-template-columns: minmax(0, 1fr) min(360px, 28%); }
-  .note-aside { position: sticky; top: calc(var(--bar-h) + 16px); max-height: calc(100dvh - var(--bar-h) - 32px); overflow-y: auto; }
-}
 .health-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
 @media (min-width: 1800px) { .health-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); } }
 .health-grid .panel-body { padding-top: 4px; }
@@ -1050,7 +1072,7 @@ a.hit-title:hover { color: var(--accent); }
   h1, .overview-head h1, .plan-h1 { font-size: 1.7333rem; }
   .plan-h1 .ptitle { font-size: 1.2rem; }
   .brand-text { font-size: 1.0667rem; }
-  .note-main, .full-detail .detail { padding: var(--panel-block-pad) var(--panel-inline-pad); }
+  .full-detail .detail { padding: var(--panel-block-pad) var(--panel-inline-pad); }
   .summary-grid { padding: 0 14px 10px; }
   .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .kv dt { font-size: var(--font-small); margin-top: 8px; }
@@ -1143,8 +1165,6 @@ a.hit-title:hover { color: var(--accent); }
   grid-area: reading; min-inline-size: 0; min-block-size: 0; overflow: auto;
   scroll-padding-block-start: .5rem;
 }
-.review-layout[data-open] .note-grid { grid-template-columns: minmax(0, 1fr); }
-.review-layout[data-open] .note-aside { position: static; max-height: none; }
 .review-divider { display: none; }
 .review-dock {
   grid-area: image; display: grid; grid-template-rows: auto minmax(0, 1fr); min-inline-size: 0;
@@ -1588,13 +1608,6 @@ a.hit-title:hover { color: var(--accent); }
 @media (max-width: 1099.98px) {
   .plan-page .doc-reader > .rail { order: -1; }
 }
-/* Sections below the body, inside the reading column (evidence sections, attachments). */
-.doc-main > .prose ~ .fold { margin-top: 14px; }
-/* Result/analysis aside sections below the reader. */
-.overview-doc-aside { display: grid; gap: 14px; margin-top: 18px; min-width: 0; }
-@media (min-width: 1100px) {
-  .overview-doc-aside { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
-}
 .annotation-queue { padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--ground); display: grid; gap: 8px; }
 .annotation-queue.has-drafts { border-color: var(--accent); background: var(--tint); }
 .annotation-queue-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -1897,7 +1910,6 @@ html.diagram-dialog-open { overflow: hidden; }
 .discuss-term-line { margin: 0; }
 .discuss-term-edit { display: grid; gap: 6px; margin-top: 8px; }
 .discuss-term-edit input, .discuss-term-edit textarea { width: 100%; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 6px 8px; }
-.discuss-glossary-agreed > summary { cursor: pointer; }
 /* Delegated confirmation: the switch and the items an agent confirmed for the user. */
 .discuss-delegated { display: grid; gap: 10px; }
 .discuss-delegation-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1957,7 +1969,18 @@ html.diagram-dialog-open { overflow: hidden; }
 .discuss-round-card .discuss-close-round-pop { position: static; width: auto; box-shadow: none; padding: 8px 0 0; }
 .discuss-close-words { margin: 6px 0; }
 .discuss-close-words p { margin: 2px 0; }
-.discuss-legacy > summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+.discuss-legacy { border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); }
+.discuss-legacy > summary { min-block-size: 44px; padding: 9px var(--panel-inline-pad); color: var(--muted); font-size: var(--font-secondary); }
+.discuss-legacy > :not(summary) { margin: 0 var(--panel-inline-pad) var(--panel-block-pad); }
+/* The closed bars that end a page: the disclosure arrow stands at the bar's end, as in .doc-foot. */
+:is(.discuss-legacy, .discuss-glossary-agreed, .bp-records-fold) > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; cursor: pointer; list-style: none; }
+:is(.discuss-legacy, .discuss-glossary-agreed, .bp-records-fold) > summary::-webkit-details-marker { display: none; }
+:is(.discuss-legacy, .discuss-glossary-agreed, .bp-records-fold) > summary::before {
+  content: ""; order: 1; flex: none; width: 6px; height: 6px; margin-inline: auto 2px; opacity: .65;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg); transition: transform .12s;
+}
+:is(.discuss-legacy, .discuss-glossary-agreed, .bp-records-fold)[open] > summary::before { transform: rotate(45deg); }
 .m-migrated { border-inline-start: 3px dashed var(--rule); padding: 2px 10px; }
 .m-migrated .m-standing { margin: 2px 0; }
 .m-words-shown > li.is-typed { font-weight: 600; }
@@ -2149,14 +2172,14 @@ html.diagram-dialog-open { overflow: hidden; }
 }
 .methodology-page:not(.gmap-page) .m-footer > .m-fold > summary::-webkit-details-marker { display: none; }
 .methodology-page:not(.gmap-page) .m-footer > .m-fold > summary::before {
-  content: ""; width: 6px; height: 6px; flex: none; align-self: center;
+  content: ""; order: 1; width: 6px; height: 6px; flex: none; align-self: center; margin-inline-end: 2px; opacity: .65;
   border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
   transform: rotate(-45deg); transition: transform .12s;
 }
 .methodology-page:not(.gmap-page) .m-footer > .m-fold[open] > summary::before { transform: rotate(45deg); }
-/* The count chip sits at the right edge of the bar; the proposed-count chip follows it. */
+/* The count chip sits at the right end of the bar, then the proposed-count chip and the arrow. */
 .methodology-page:not(.gmap-page) .m-footer > .m-fold > summary > .chip { font-variant-numeric: tabular-nums; }
-.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary > .chip:first-of-type { margin-inline-start: auto; }
+.methodology-page:not(.gmap-page) .m-footer > .m-fold > summary > :not(.chip) { margin-inline-end: auto; }
 .methodology-page:not(.gmap-page) .m-footer > .m-fold > p.muted.small {
   margin: 0; padding: 0 var(--panel-inline-pad) var(--panel-block-pad);
 }
@@ -2312,7 +2335,6 @@ html.diagram-dialog-open { overflow: hidden; }
 /* Supplement (附属) DOCs: the Topic fold under a parent title, the same
    hierarchy in a document's left Contents, and the supplement page's
    source banner. The DOC-xxxx/Sxx alias is presentation only. */
-.discuss-supplements-panel { margin-block: 12px; }
 .discuss-doc-supplements { margin-top: 4px; }
 .discuss-doc-supplements-summary { cursor: pointer; font-size: var(--font-small); color: var(--muted); }
 .doc-supplements-list { list-style: none; margin: 6px 0 2px; padding: 0 0 0 14px; border-inline-start: 2px solid var(--rule); display: grid; gap: 4px; }
@@ -2861,10 +2883,6 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
   .bp-flow-phase.is-wide .bp-flow-groups { column-count: 1; }
   .bp-chip { padding-block: 5px; }
 }
-.bp-records-fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; cursor: pointer; list-style: none; }
-.bp-records-fold > summary::-webkit-details-marker { display: none; }
-.bp-records-fold > summary::before { content: "▸"; display: inline-block; color: var(--muted); transition: transform .12s; }
-.bp-records-fold[open] > summary::before { transform: rotate(90deg); }
 .bp-records-summary-label { font-weight: 600; color: var(--accent); }
 .bp-records-counts { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: var(--font-small); }
 .bp-records-groups { display: grid; gap: 10px; margin-top: 10px; }
@@ -3086,7 +3104,8 @@ a.act-row-link:hover .act-arrow { color: var(--accent); transform: translateX(2p
   .bp-record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 4px; min-inline-size: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bp-chevron, .bp-switch-track, .bp-switch-track::after, .bp-records-fold > summary::before { transition: none; }
+  .bp-chevron, .bp-switch-track, .bp-switch-track::after,
+  :is(.discuss-legacy, .discuss-glossary-agreed, .bp-records-fold) > summary::before { transition: none; }
 }
 
 /* Settings > Theme */

@@ -44,9 +44,18 @@ def test_flow_keeps_a_minimum_column_and_scrolls():
     assert "overflow-x: auto" in rule(".bp-flow")
 
 
-def test_all_records_fold_has_a_disclosure_chevron():
-    assert 'content: "▸"' in rule(".bp-records-fold > summary::before")
-    assert "rotate(90deg)" in rule(".bp-records-fold[open] > summary::before")
+def test_the_bars_that_end_a_page_have_one_disclosure_arrow():
+    bars = ":is(.discuss-legacy, .discuss-glossary-agreed, .bp-records-fold)"
+    closed = CSS.split(f"\n{bars} > summary::before {{")[1].split("}")[0]
+    assert "rotate(-45deg)" in closed and "order: 1" in closed  # at the bar's end
+    opened = CSS.split(f"\n{bars}[open] > summary::before {{")[1].split("}")[0]
+    assert "rotate(45deg)" in opened
+
+
+def test_the_page_foot_is_as_wide_as_the_text():
+    foot = CSS.split("\n.doc-foot {")[1].split("}")[0]
+    assert "max-inline-size: var(--measure)" in foot
+    assert re.search(r"margin: \S+ auto", foot)
 
 
 @pytest.mark.parametrize("selector", [".bp-comment-submit", ".bp-comment-trigger"])

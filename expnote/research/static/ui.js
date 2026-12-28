@@ -574,7 +574,7 @@ export function rememberOpen(details, key, { open = true, force = false, was = n
 
 // A collapsible block. `foldKey` remembers the open/closed choice for this viewer.
 export function section(title, body, options = {}) {
-  const { count, id, open = true, tone, aside, foldKey } = options;
+  const { count, id, open = true, tone, aside, foldKey, className = "" } = options;
   const head = h(
     "summary",
     { class: "fold-head" },
@@ -582,11 +582,23 @@ export function section(title, body, options = {}) {
     count !== undefined && count !== null ? h("span", { class: "count", "data-tone": tone || "muted" }, String(count)) : null,
     aside || null,
   );
-  const details = h("details", { class: "fold", id: id || null, open: open ? true : null }, head, h("div", { class: "fold-body" }, body));
+  const details = h("details", { class: `fold ${className}`.trim(), id: id || null, open: open ? true : null }, head, h("div", { class: "fold-body" }, body));
   return foldKey ? rememberOpen(details, foldKey, { open }) : details;
 }
 
-// A titled block that does not fold.
+// A section whose whole content fits beside its title: one value, or the words for "nothing
+// here". It has nothing to unfold.
+export function factRow(title, value, { id } = {}) {
+  return h("div", { class: "fold fold-fact", id: id || null }, h("h2", null, title), h("div", { class: "fold-value" }, value));
+}
+
+// What a document page puts under its text: `section()` and `factRow()` rows in one card, as
+// wide as the text column. Null when there are none.
+export function docFoot(rows) {
+  const shown = [rows].flat(2).filter(Boolean);
+  return shown.length ? h("footer", { class: "doc-foot" }, shown) : null;
+}
+
 // The files kept with a page (`attachments.listing`): name, role, size, link.
 // Null when the page has none.
 export function attachmentsSection(items) {
@@ -600,6 +612,7 @@ export function attachmentsSection(items) {
     { count: items.length, open: false, id: "attachments" });
 }
 
+// A titled block that does not fold.
 export function panel(title, body, { count, tone, className = "", aside } = {}) {
   return h(
     "section",

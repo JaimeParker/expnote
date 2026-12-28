@@ -21,7 +21,7 @@
 // options?) -> envelope (.data payload), invalidateProject?, onToast?}.
 // env: fetched payload; Overview payloads carry the annotation block at
 // env.annotation, methodology payloads are the block (annotationOf hides it).
-import { attachmentsSection, bindText, h, prose, clear, store, invalidateProject, documentHref, scrollSpy } from '/research/ui.js';
+import { attachmentsSection, bindText, docFoot, h, prose, clear, store, invalidateProject, documentHref, scrollSpy } from '/research/ui.js';
 import { annotate, annotationFeatures, readDocumentText } from '/research/annotator.js';
 import { followAmendments } from '/research/amend-anchors.js';
 import { diffView, versionSeqOf } from '/research/diff-view.js';
@@ -423,6 +423,9 @@ export class DocumentReaderPage extends PageView {
   // extraPanels, so the shortcut may point at a node the page built there.
   reviewShell(env) { return false; } // eslint-disable-line no-unused-vars
   reviewShortcut(env) { return null; } // eslint-disable-line no-unused-vars
+  // The rows of the card under the text (`docFoot`), in order. A page family adds its own
+  // around the files kept with the page.
+  footSections(env, { attachments }) { return [attachments]; } // eslint-disable-line no-unused-vars
   // The files kept with the page (`attachments.listing`); the render places them at
   // the end of the reading column, under the document text.
   attachmentsOf(env) { return env?.attachments; }
@@ -863,8 +866,8 @@ export class DocumentReaderPage extends PageView {
     staging.append(reader);
     appendNodes(staging, await this.extraPanels(env, { content, reader, main, node: staging }));
     if (stale()) return null;
+    appendNodes(main, docFoot(this.footSections(env, { attachments: attachmentsSection(this.attachmentsOf(env)), content })));
     captureHook();
-    appendNodes(main, attachmentsSection(this.attachmentsOf(env)));
     // reviewReader moves the reader into its shell: the shell takes the reader's slot.
     if (this.reviewShell(env)) {
       const parent = reader.parentNode, next = reader.nextSibling;
@@ -1183,14 +1186,22 @@ export class VersionedDocPage extends DocPage {
     const wrap = h('div', { class: 'doc-version-toolbar' });
     const entries = versions.map(v => ({ value: String(versionSeqOf(v)), label: () => this.versionLabel(v, env) }));
     if (!recorded) entries.push({ value: 'current', label: () => t('core.doc.currentNotRecorded') });
+    const isShown = (entry) => shown !== null && shown !== undefined ? entry.value === String(shown) : entry.value === 'current';
     const select = h('select', {
       onchange: (e) => {
         const value = e.target.value;
-        const href = value === 'current' ? this.hrefForVersion('current', env) : this.hrefForVersion(Number(value), env);
+        // The current version is the plain page: its text and what the project adds to it
+        // (a result's review remarks), which the recorded text of a version does not hold.
+        const plain = value === 'current' || value === String(this.currentVersionOf(env));
+        const href = this.hrefForVersion(plain ? 'current' : Number(value), env);
         try { globalThis.location.hash = href; } catch { /* headless */ }
+        // The version picked opens as a page of its own, with its own select. This one
+        // keeps naming the text it stands over: the move may be declined (an unsent draft).
+        const here = entries.find(isShown);
+        if (here) select.value = here.value;
       },
     }, entries.map(entry => {
-      const selected = shown !== null && shown !== undefined ? entry.value === String(shown) : entry.value === 'current';
+      const selected = isShown(entry);
       const opt = h('option', { value: entry.value, ...(selected ? { selected: true } : {}) }, entry.label());
       bind(opt, 'text', entry.label);
       return opt;

@@ -234,6 +234,8 @@
 
   /* ---- run / doc records ---- */
   .runs-view .run-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 16px; }
+  /* The sections after the cards (Related Docs) end where the cards end. */
+  .runs-view .run-sections ~ :is(h2, .section-body) { max-width: 1040px; }
   .runs-view .record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
   .runs-view .edit-form { display: grid; gap: 12px; max-width: 1040px; margin-top: 16px; padding: 16px; border: 1px solid var(--runs-line); border-radius: 10px; background: var(--runs-card); }
   .runs-view .edit-field { display: grid; gap: 6px; }

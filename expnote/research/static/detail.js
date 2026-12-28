@@ -8,6 +8,7 @@ import {
   chip,
   commandBlock,
   emptyState,
+  factRow,
   evRef,
   h,
   icon,
@@ -411,8 +412,12 @@ export function evDetailParts(ctx, data, { heading = "h1" } = {}) {
     ],
   });
   const sections = [
-    section(tt("core.detail.figuresSection"), figures.length ? h("div", { class: "figures" }, figures) : emptyState(tt("core.detail.noFigureListed")), { count: figures.length, id: "figures" }),
-    section(tt("core.detail.endpointsTitle"), e.endpointTable ? dataTable(e.endpointTable, { htmlRows: e.endpointTable.rowsHtml, htmlHeader: e.endpointTable.headerHtml, title: tt("core.detail.endpointsTitle") }) : emptyState(tt("core.detail.noEndpointTable")), { id: "endpoints", open: Boolean(e.endpointTable) }),
+    figures.length
+      ? section(tt("core.detail.figuresSection"), h("div", { class: "figures" }, figures), { count: figures.length, id: "figures" })
+      : factRow(tt("core.detail.figuresSection"), tt("core.detail.noFigureListed"), { id: "figures" }),
+    e.endpointTable
+      ? section(tt("core.detail.endpointsTitle"), dataTable(e.endpointTable, { htmlRows: e.endpointTable.rowsHtml, htmlHeader: e.endpointTable.headerHtml, title: tt("core.detail.endpointsTitle") }), { id: "endpoints" })
+      : factRow(tt("core.detail.endpointsTitle"), tt("core.detail.noEndpointTable"), { id: "endpoints" }),
     labelSection,
     e.recordedLabelsHtml ? section(tt("core.detail.previouslyConfirmed"), prose(e.recordedLabelsHtml), { open: false, id: "recorded-labels" }) : null,
     e.runs.length ? section(tt("core.detail.runsSection"), h("p", null, e.runs.map((r) => [runRef(ctx, r), " "])), { count: e.runs.length, open: false }) : null,

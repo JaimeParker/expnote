@@ -38,6 +38,7 @@ import {
   crumbs,
   documentHref,
   emptyState,
+  factRow,
   errorBox,
   evRef,
   h,
@@ -988,7 +989,7 @@ async function planPage(ctx) {
 
 export class EvidenceDocPage extends OverviewDocPage {
   static docKind = "evidence";
-  // Written by partsOf() (header, extraPanels) while a render is staged.
+  // Written by partsOf() (header, footSections) while a render is staged.
   static stagedFields = ["_evParts", "_evPartsEnv"];
   hrefBase(env) { return route.ev(this.ctx.project, evRef(env?.ev) || this.ctx.arg); }
   htmlOf(env) { return env?.ev?.html || ""; }
@@ -1012,10 +1013,7 @@ export class EvidenceDocPage extends OverviewDocPage {
       this.partsOf(env).head,
     ];
   }
-  extraPanels(env, { main }) {
-    for (const s of this.partsOf(env).sections) if (s) main.append(s);
-    return null;
-  }
+  footSections(env, { attachments }) { return [...this.partsOf(env).sections, attachments]; }
   reviewShell() { return true; }
   reviewShortcut(env) { return { target: this.partsOf(env).labelSection, label: tt("core.detail.goToLabels") }; }
 }
@@ -1066,7 +1064,7 @@ function resReviewRecord(fm) {
 
 // ---- annotatable notes (result / analysis) --------------------------------------------------
 
-// The note header and aside are shared by the annotatable leaf (NoteDocPage) and the plain
+// The note header and foot are shared by the annotatable leaf (NoteDocPage) and the plain
 // reader (PlainNotePage), so a note looks the same whichever class mounts it.
 function noteHeader(page, env, { review = false } = {}) {
   const n = env.note;
@@ -1088,20 +1086,27 @@ function noteHeader(page, env, { review = false } = {}) {
   ];
 }
 
-function noteAside(page, env) {
+function noteFoot(page, env, attachments) {
   const P = page.ctx.project;
   const n = env.note;
   const reviewRecord = n.type === "result" ? resReviewRecord(n.frontmatter || {}) : null;
-  return h("aside", { class: "note-aside overview-doc-aside" },
+  const backlinks = env.backlinks || [];
+  const frontmatter = Object.entries(n.frontmatter || {});
+  return [
     reviewRecord ? section(tt("core.pages.reviewSection"), reviewRecord, { id: "review-record" }) : null,
-    env.history?.length ? section(tt("core.pages.previousRevisions"), env.history.map((revision) =>
-      h("p", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))) : null,
-    env.madeUnder ? section(tt("core.revise.planVersion"), madeUnderPlan(P, env.madeUnder)) : null,
-    n.planRevision && n.type === "exec-plan" ? section(tt("core.pages.approvedPlanFreeze"),
+    env.madeUnder ? factRow(tt("core.revise.planVersion"), madeUnderPlan(P, env.madeUnder)) : null,
+    n.planRevision && n.type === "exec-plan" ? factRow(tt("core.pages.approvedPlanFreeze"),
       link(`#/p/${enc(P)}/revision/${enc(n.planRevision)}`, short(n.planRevision))) : null,
-    section(tt("core.pages.linkedFrom"), env.backlinks?.length ? h("ul", { class: "related" }, env.backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))) : emptyState(tt("core.pages.nothingLinksHere")), { count: env.backlinks?.length || 0, open: false }),
-    section(tt("core.pages.frontmatter"), Object.keys(n.frontmatter || {}).length ? kv(Object.entries(n.frontmatter).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])) : emptyState(tt("core.pages.noFrontmatter")), { open: false }),
-  );
+    attachments,
+    env.history?.length ? section(tt("core.pages.previousRevisions"), h("ul", { class: "related" }, env.history.map((revision) =>
+      h("li", null, link(`#/p/${enc(P)}/revision/${enc(revision)}`, short(revision))))), { count: env.history.length, open: false }) : null,
+    backlinks.length
+      ? section(tt("core.pages.linkedFrom"), h("ul", { class: "related" }, backlinks.map((b2) => h("li", null, b2.href ? link(b2.href, b2.stem) : b2.stem, b2.type ? h("span", { class: "muted small" }, ` ${b2.type}`) : null))), { count: backlinks.length, open: false })
+      : factRow(tt("core.pages.linkedFrom"), tt("core.pages.nothingLinksHere")),
+    frontmatter.length
+      ? section(tt("core.pages.frontmatter"), kv(frontmatter.map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])), { open: false })
+      : factRow(tt("core.pages.frontmatter"), tt("core.pages.noFrontmatter")),
+  ];
 }
 
 // The note reader both note pages share: the annotatable leaf (NoteDocPage: results and
@@ -1133,7 +1138,7 @@ const withNoteReader = (Base) => class NoteReaderPage extends Base {
     }
     return null;
   }
-  extraPanels(env) { return noteAside(this, env); }
+  footSections(env, { attachments }) { return noteFoot(this, env, attachments); }
 };
 
 class NoteDocPage extends withNoteReader(OverviewDocPage) {
@@ -1153,7 +1158,7 @@ export class AnalysisDocPage extends NoteDocPage {
 const isAnnotatableNote = (data) => ["result", "research-analysis", "research-guide"].includes(data?.note?.type);
 
 // A plain note (no annotation block), and a result's read-only ?review=1 view of the
-// submitted revision: the shared reader, with the note header and aside.
+// submitted revision: the shared reader, with the note header and foot.
 export class PlainNotePage extends withNoteReader(DocumentReaderPage) {
   static docKind = "note";
   static legacyOutlineStoreKey = "expnote.research.doc.outlineHidden.plainnotepage";
@@ -1184,10 +1189,10 @@ async function notePage(ctx) {
     const { node, title } = await page.start();
     return { node, title, page, dispose: () => page.destroy() };
   }
-  // Probe with annotations=1: an annotatable note (result/analysis) mounts
-  // its leaf class on this same payload; a plain note carries no annotation
-  // block and renders exactly as before.
-  const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`, { annotations: "1" });
+  // Probe with annotations=1 and the version of the address: an annotatable
+  // note (result/analysis) mounts its leaf class on this same payload; a plain
+  // note carries no annotation block and renders exactly as before.
+  const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`, annotationParams(ctx));
   const data = body.data;
   if (data?.annotation && isAnnotatableNote(data)) {
     const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;

@@ -1,5 +1,5 @@
 import {renderMermaidPanel} from '/research/mermaid-view.js';
-import {h,bindText,liveChip,liveLabel,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
+import {h,bindText,liveChip,liveLabel,prose,mdBlock,mdInline,clear,chip,emptyBox,pageHead,panel,table,emptyState,store,route,pressedButton,section,holdCard,invalidateProject,docLabel,documentHref,annunciator,asSection,gauge,jumpTo,led,pfd,sectionShell} from '/research/ui.js';
 import {toast} from '/research/actions.js';
 import {annotationActivityPanel} from '/research/annotation-activity.js';
 import {FULL_ANNOTATIONS, batchList} from '/research/annotator.js';
@@ -491,17 +491,21 @@ export class MethodologyDocPage extends AnnotatableDocPage {
     if (!supplements.length) return null;
     return supplementContentsSection(this.ctx.project, env, supplements, {onNavigate: () => this._rememberSupplementPosition(env, content)});
   }
-  extraPanels(d, {content}) {
+  // A supporting document names its source, and the way back, above the text.
+  versionBanners(d) {
+    const version = super.versionBanners(d);
+    const source = supplementSourceBanner(this.ctx.project, resolveSupplementSource(d, this.ctx.params));
+    return source ? [version, source].flat() : version;
+  }
+  footSections(d, {attachments, content}) {
     const out = [];
-    const sourceBanner = supplementSourceBanner(this.ctx.project, resolveSupplementSource(d, this.ctx.params));
-    if (sourceBanner) out.push(sourceBanner);
     const ownSupplements = supplementsOf(d);
     const hasOutline = Boolean(content?.querySelectorAll?.('h2,h3')?.length);
-    if (ownSupplements.length && !hasOutline) out.push(panel(liveLabel('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {className: 'discuss-supplements-panel'}));
-    if ((d.annotationIndex || []).length) out.push(panel(liveLabel('disc.doc.annotationIndex'),
+    if (ownSupplements.length && !hasOutline) out.push(section(liveLabel('disc.supplements.title'), supplementList(this.ctx.project, d, ownSupplements, {onNavigate: () => this._rememberSupplementPosition(d, content)}), {count: ownSupplements.length, className: 'discuss-supplements-panel'}));
+    if ((d.annotationIndex || []).length) out.push(section(liveLabel('disc.doc.annotationIndex'),
       bind(h('nav', null, h('ul', null, d.annotationIndex.map(a => h('li', null, h('a', {href: '#', onclick: e => { e.preventDefault(); const hs = [...content.querySelectorAll('h1,h2,h3,h4,h5,h6')]; hs.find(x => x.textContent === a.section.at(-1))?.scrollIntoView(); }}, `${a.annotation_id} \u2192 ${a.section.join(' / ')}`))))), 'aria-label', () => t('disc.doc.annotationIndex')),
-      {className: 'discussion-annotation-index'}));
-    return out;
+      {count: d.annotationIndex.length, className: 'discussion-annotation-index'}));
+    return [...out, attachments];
   }
   // Runs inside the swap, before the scroll anchor is restored, so the
   // flash node's height is already part of the layout being restored to.

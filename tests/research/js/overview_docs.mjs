@@ -53,14 +53,21 @@ function makeCtx({arg = '', params = '', api} = {}) {
     invalidated, toasts,
   };
 }
-// The files kept with a page (DocumentReaderPage.attachmentsOf): one section, placed by
-// the reader at the end of the reading column, whatever the page family.
+// The foot of a page (DocumentReaderPage.footSections): one card that ends the reading
+// column, under the text; nothing follows the reader. The files kept with a page
+// (attachmentsOf) are a row of it, whatever the page family.
 const files = [{name: 'fig.png', role: 'figure', size: 2048, href: '/files/fig.png', available: true}];
 function assertFilesInMain(node, what) {
   const found = byAttr(node, 'id', 'attachments');
   assert.equal(found.length, 1, `${what}: one attachments section`);
-  assert.equal(node.byClass('doc-main')[0].children.at(-1), found[0], `${what}: last in the reading column`);
+  const foot = node.byClass('doc-foot');
+  assert.equal(foot.length, 1, `${what}: one foot`);
+  assert.equal(node.byClass('doc-main')[0].children.at(-1), foot[0], `${what}: the foot ends the reading column`);
+  assert.equal(found[0].parentNode, foot[0], `${what}: attachments are a row of the foot`);
+  const last = node.children.at(-1);
+  assert.ok(last.byClass('doc-main').length, `${what}: nothing follows the reader`);
 }
+const footTitles = (node) => node.byClass('doc-foot')[0].children.map(row => row.byTag('h2')[0].textContent);
 // The image-review shell (DocumentReaderPage.reviewShell) holds the whole reader.
 const inShell = (node) => node.byClass('review-reader').length === 1 && node.byClass('review-reader')[0].byClass('doc-reader').length === 1;
 const fetchCalls = [];
@@ -187,6 +194,9 @@ function planEnv(over = {}) {
   assert.ok(byAttr(page.node, 'id', 'labels').length, 'labels section kept');
   assert.ok(inShell(page.node), 'evidence reads inside the shared review shell');
   assertFilesInMain(page.node, 'evidence');
+  // A section with nothing in it says so on its row: there is nothing to unfold.
+  for (const id of ['figures', 'endpoints']) assert.equal(byAttr(page.node, 'id', id)[0].tagName, 'DIV', `${id}: a plain row when empty`);
+  assert.equal(byAttr(page.node, 'id', 'labels')[0].tagName, 'DETAILS');
   assert.match(page.node.byClass('review-reader')[0].textContent, /evidence body words/, 'the body is on the page');
   assert.equal(page.writeBase(), '/projects/mockid/documents/evidence/' + enc('EV--PLAN-900A demo'));
   assert.equal(page.createPath(), 'annotations');
@@ -273,7 +283,7 @@ function planEnv(over = {}) {
   globalThis.matchMedia = window.matchMedia = wide;
   console.log('evidence links and list selection: id and stem passed');
 }
-// ---- ResultDocPage / AnalysisDocPage: note route, aside, review panel slot --
+// ---- ResultDocPage / AnalysisDocPage: note route, foot, review panel slot --
 function noteEnv(type, stem, kind, docId) {
   return {
     note: {type, stem, title: 'Note title', status: 'confirmed', path: 'notes/x.md', sha256: '789abc', frontmatter: {}, planRevision: null},
@@ -283,7 +293,10 @@ function noteEnv(type, stem, kind, docId) {
 }
 {
   const calls = [];
-  const api = async (path, params, opts) => { calls.push({path, params, opts}); return {ok: true, data: noteEnv('result', 'RES--PLAN-900A read', 'result', 'DOC-0044')}; };
+  const api = async (path, params, opts) => { calls.push({path, params, opts}); return {ok: true, data: env}; };
+  const env = noteEnv('result', 'RES--PLAN-900A read', 'result', 'DOC-0044');
+  Object.assign(env, {history: ['aaa111', 'bbb222'], backlinks: [{stem: 'Toy guide', href: '#/p/mockid/note/Toy%20guide', type: 'analysis'}], madeUnder: {plan: 'PLAN-900A', version: 1, latest: 1, current: true, later: []}});
+  env.note.frontmatter = {type: 'result', reviewed_by: 'user'};
   const {ctx} = makeCtx({arg: 'RES--PLAN-900A read', api});
   const page = new ResultDocPage(ctx);
   document.body.append(page.node);
@@ -292,14 +305,15 @@ function noteEnv(type, stem, kind, docId) {
   assert.equal(calls[0].params.annotations, '1', 'result fetch asks for annotations');
   assert.equal(calls[0].path, `/projects/mockid/note/${enc('RES--PLAN-900A read')}`);
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
-  assert.equal(page.node.byClass('overview-doc-aside').length, 1, 'aside sections kept below the reader');
+  assert.deepEqual(footTitles(page.node), ['Review', 'Plan version', 'Attachments', 'Previous revisions', 'Linked from', 'Frontmatter']);
+  const rows = page.node.byClass('doc-foot')[0].children;
+  assert.deepEqual(rows.map(row => row.tagName), ['DETAILS', 'DIV', 'DETAILS', 'DETAILS', 'DETAILS', 'DETAILS'], 'one value is shown on its row');
   assert.ok(inShell(page.node), 'result reads inside the shared review shell');
   assertFilesInMain(page.node, 'result');
-  assert.equal(byAttr(page.node.byClass('overview-doc-aside')[0], 'id', 'attachments').length, 0, 'not in the aside');
   assert.match(page.node.byClass('review-reader')[0].textContent, /note body words/, 'the body is on the page');
   assert.equal(page.writeBase(), '/projects/mockid/documents/result/' + enc('RES--PLAN-900A read'));
   page.destroy();
-  console.log('result leaf: annotations fetch, aside, review reader passed');
+  console.log('result leaf: annotations fetch, foot, review reader passed');
 }
 {
   const calls = [];
@@ -313,6 +327,9 @@ function noteEnv(type, stem, kind, docId) {
   assert.equal(page.writeBase(), '/projects/mockid/documents/analysis/Toy%20guide');
   assert.equal(page.node.byClass('prose').length, 1, 'single prose mount');
   assertFilesInMain(page.node, 'analysis');
+  assert.deepEqual(footTitles(page.node), ['Attachments', 'Linked from', 'Frontmatter']);
+  assert.equal(page.node.byClass('doc-foot')[0].byTag('details').length, 1, 'no backlinks, no frontmatter: said on the row, nothing to unfold');
+  assert.match(page.node.byClass('doc-foot')[0].textContent, /Nothing links here/);
   assert.equal(page.node.byClass('review-reader').length, 0, 'an analysis reads outside the image-review shell');
   const planLinks = (node) => node.byClass('page-head')[0].byClass('meta-line')[0].byTag('a').map(a => [a.getAttribute('href'), a.textContent]);
   assert.deepEqual(planLinks(page.node), [], 'no plan: none is shown');
@@ -325,6 +342,41 @@ function noteEnv(type, stem, kind, docId) {
   owned.destroy();
   console.log('analysis leaf: annotations fetch + write base + attachments passed');
 }
+// The note route (`PAGES.note`, which reads the note once to choose its class) opens the version
+// its address names. The version select shows what is on the page: a pick moves the address, and
+// the page it opens draws its own select, so a declined or repeated pick never leaves it wrong.
+for (const [type, kind] of [['result', 'result'], ['research-analysis', 'analysis']]) {
+  const calls = [];
+  const versions = [{version_seq: 1, annotation_count: 0}, {version_seq: 2, annotation_count: 0}];
+  const api = async (path, params) => {
+    calls.push(params);
+    const seq = Number(params?.version || 2);
+    const env = noteEnv(type, 'Toy guide', kind, 'DOC-0045');
+    env.html = `<p>text of version ${seq}</p>`;
+    env.annotation = {...env.annotation, versionSeq: seq, matchedVersionSeq: seq, versions, ...(seq < 2 ? {capabilities: {annotate: false, readonlyReason: 'historical version'}} : {})};
+    return {ok: true, data: env};
+  };
+  const {ctx} = makeCtx({arg: 'Toy guide', params: 'v=1', api});
+  const view = await PAGES.note(ctx);
+  document.body.append(view.node);
+  await settle();
+  assert.deepEqual(calls, [{annotations: '1', version: '1'}], `${kind}: read once, at the version of the address`);
+  assert.match(view.node.byClass('prose')[0].textContent, /text of version 1/, kind);
+  assert.equal(view.node.byClass('doc-version-banner').length, 1, `${kind}: says it is an older version`);
+  const select = view.node.byClass('doc-version-toolbar')[0].byTag('select')[0];
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', {configurable: true, writable: true, value: {hash: '#/p/mockid/note/Toy%20guide?v=1'}});
+  select.value = '2';
+  select.dispatch('change');
+  assert.match(String(globalThis.location.hash), /\/note\/Toy%20guide$/, `${kind}: the current version is the plain page`);
+  assert.equal(select.value, '1', `${kind}: until that page is drawn, the select names the text shown`);
+  select.value = '1';
+  select.dispatch('change');
+  assert.match(String(globalThis.location.hash), /\?v=1$/, `${kind}: an older one is named in the address`);
+  if (had) Object.defineProperty(globalThis, 'location', had); else delete globalThis.location;
+  view.dispose();
+}
+console.log('note route: the version in the address passed');
 // ---- Result ?review=1: legacy review view, never annotations=1 ----
 {
   const calls = [];
