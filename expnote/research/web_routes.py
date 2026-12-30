@@ -60,6 +60,7 @@ from expnote.research.bundle import (
     fit_sections,
     parse_sections,
 )
+from expnote.research.carriers import KIND_OF_TYPE
 from expnote.research.cli import _parse_levels, check_data
 from expnote.research.decision_store import RESEARCH, SCOPES, read_store
 from expnote.research.doctor import doctor_data, run_doctor
@@ -720,6 +721,10 @@ def note_page(view: ProjectView, run_app, project_id: str, stem: str) -> dict:
     if state.get("publication", {}).get("pending"):
         data["pendingPublication"] = state["publication"]["pending"]
     return data
+
+
+# The annotatable note types that read on the note page.
+_NOTE_PAGE_TYPES = ("result", "research-analysis", "research-guide", "exec-plan")
 
 
 def _annotated_html_and_payload(
@@ -1915,15 +1920,12 @@ def build_router(service: ResearchService) -> APIRouter:
             data = {k: v for k, v in page.items() if not k.startswith("_")}
             shown = page["_effective"].doc_id if page["_effective"] else None
             data["attachments"] = attachments.listing(view, shown, version=version)
-            # Only result/analysis notes are annotatable; a plain note never
-            # opens the annotation store, flag or not.
+            # Only result, analysis and exec-plan notes are annotatable here (a
+            # plan and an evidence page have pages of their own); a plain note
+            # never opens the annotation store, flag or not.
             note_type = page["note"].get("type")
             doc_kind = (
-                "result"
-                if note_type == "result"
-                else "analysis"
-                if note_type in ("research-analysis", "research-guide")
-                else None
+                KIND_OF_TYPE[note_type] if note_type in _NOTE_PAGE_TYPES else None
             )
             if annotations and doc_kind is not None:
                 html, block = _annotated_html_and_payload(

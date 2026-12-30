@@ -31,8 +31,8 @@ expnote 里每种记录的状态空间都很小：有一条命令把它推到下
   在 v14 迁移时就存在的计划豁免。
 - **`GATE_FAILED`（退出码 1）** 表示这一步还没准备好；输出里会列出缺什么。
 - **`confirmed`** 需要该计划有一份已确认的结论。
-- **结题**在这份计划产出的任何 Finding 还没落实时会被拒绝（`LOOP.NO_FINDING`、
-  `LOOP.FINDING_UNRESOLVED`），`--force` 不跳过这个闸门。
+- **结题**不要求有 Finding；但这份计划产出的任何 Finding 还没落实时会被拒绝
+  （`LOOP.FINDING_UNRESOLVED`），`--force` 不跳过这个闸门。
 
 过了 `draft` 的计划，正文只能通过用户批准的修订来改（`plan revise`，或计划页上的
 **以修订方式编辑**）：

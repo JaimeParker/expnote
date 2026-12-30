@@ -147,14 +147,15 @@ def test_gates_reach_the_page_with_a_remediation(world, tmp_path):
     with AnnotationStore.open("mockid") as store:
         tested = decision(store)
     link_plan(tested)
+    finding()
     closed = client.post(
         f"{P}/plans/{PLAN}/close", headers=headers,
         json={"reason": "Study complete.", "expectedSha256": token},
     )  # fmt: skip
     assert closed.status_code == 409, closed.text
     error = closed.json()["error"]
-    assert error["code"] == "LOOP.NO_FINDING"
-    assert "finding add --plan" in error["remediation"]
+    assert error["code"] == "LOOP.FINDING_UNRESOLVED"
+    assert "finding no-consequence" in error["remediation"]
 
 
 def test_a_refused_web_close_names_the_review_marks_it_wrote(world):
@@ -164,6 +165,7 @@ def test_a_refused_web_close_names_the_review_marks_it_wrote(world):
     with AnnotationStore.open("mockid") as store:
         tested = decision(store)
     link_plan(tested)  # the confirmed result has no review mark yet
+    finding()  # unresolved: the close is refused
     with AnnotationStore.open("mockid") as store:
         assert not store.conn.execute("SELECT 1 FROM review_marks").fetchall()
     body = {"reason": "Study complete.", "expectedSha256": token}
@@ -176,11 +178,11 @@ def test_a_refused_web_close_names_the_review_marks_it_wrote(world):
     closed = client.post(f"{P}/plans/{PLAN}/close", headers=headers, json=body)
     assert closed.status_code == 409, closed.text
     error = closed.json()["error"]
-    assert error["code"] == "LOOP.NO_FINDING"
+    assert error["code"] == "LOOP.FINDING_UNRESOLVED"
     (written,) = error["details"]["reviewMarksWritten"]
     assert written["id"] == tested
     assert f"already written review marks for {tested}" in error["remediation"]
-    assert "finding add --plan" in error["remediation"]
+    assert "finding no-consequence" in error["remediation"]
     with AnnotationStore.open("mockid") as store:
         marks = [r[0] for r in store.conn.execute("SELECT rec_id FROM review_marks")]
     assert marks == [tested]

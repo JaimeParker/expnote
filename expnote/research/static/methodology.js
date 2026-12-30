@@ -713,7 +713,7 @@ function recordBody(project, r, d) {
   } else if (r.kind === 'topic') {
     parts.push(h('p', null, h('a', {class: 'btn small', href: route.methodologyTopic(project, r.id)}, liveLabel('meth.record.topicOpenBtn'))));
   } else if (r.kind === 'document') {
-    parts.push(h('p', null, h('a', {class: 'btn small', href: documentHref(project, r)}, liveLabel('meth.record.documentOpenBtn'))));
+    parts.push(h('p', null, h('a', {class: 'btn small', href: documentHref(project, {...r, pageTarget: d?.pageTarget})}, liveLabel('meth.record.documentOpenBtn'))));
   } else if (typeof r.text === 'string') {
     parts.push(para(r.text, 'm-statement'));
   } else if (typeof r.term === 'string') {

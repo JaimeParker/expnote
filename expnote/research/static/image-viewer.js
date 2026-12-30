@@ -241,9 +241,7 @@ function openReview(root, original, dismiss) {
   const close = button(t("core.image.closeEsc"), null, () => dismiss(), "close", "core.image.closeEsc");
   const divider = paneDivider(layout);
   const shortcut = shortcuts.get(root);
-  const action = shortcut?.target
-    ? button(shortcut.label, shortcut.label, () => jumpTo(reading, shortcut.target))
-    : shortcut?.href ? h("a", { class: "btn small", href: shortcut.href }, shortcut.label) : null;
+  const action = shortcut?.target ? button(shortcut.label, shortcut.label, () => jumpTo(reading, shortcut.target)) : null;
   action?.classList.add("review-shortcut");
   const dock = h("aside", { class: "review-dock", "aria-label": t("core.image.figureViewer") },
     h("div", { class: "review-toolbar" },

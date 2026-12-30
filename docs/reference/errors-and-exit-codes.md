@@ -192,7 +192,7 @@ Exit `5` unless noted.
 |---|---|
 | `LOOP.PLAN_UNLINKED` | approval or close of a non-exempt plan with no valid link; the remediation names `plan link` / `plan request` |
 | `LOOP.PLAN_UNTESTED` | close of a methodology-origin plan with no live `tests` link |
-| `LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED` | close of a plan whose produced Findings are missing or unresolved (`details.findings`) |
+| `LOOP.FINDING_UNRESOLVED` | close of a plan with an unresolved Finding it produced (`details.findings`); a plan without Findings closes |
 | `FINDING_NEEDS_PLAN_SOURCE` | a Finding for a plan has no live result or analysis source |
 | `PLAN_EXEMPT` | `plan link` / `plan request` on a plan exempt at the v14 migration |
 | `PLAN_ALREADY_APPROVED` | `plan link` / `plan request` on an approved plan that already has a link |
@@ -208,7 +208,7 @@ Exit `5` unless noted.
 | `LOOP.PLAN_UNTESTED` | `FAIL` | a methodology-origin plan has no live `tests` link |
 | `LOOP.REVIEW_MARK_MISSING` | `FAIL` | a confirmed result lost its review marks |
 | `LOOP.EXEMPTION_EMPTY` | `WARN`, once | the v14 migration found an empty exemption set |
-| `LOOP.USER_PLAN_REMINDER` | `WARN` | a user-requested plan with no `tests` link closed; reminder only |
+| `LOOP.USER_PLAN_REMINDER` | `WARN` | a user-requested plan with no `tests` link closed with an unresolved Finding; reminder only |
 | `LOOP.REVIEW_OPEN` | `WARN` | a Decision has been under review for more than 14 days |
 | `METHOD.PLAN_DANGLING` | `FAIL` | a link points at a plan that is not in the research index |
 | `METHOD.FINDING_NO_SOURCE` | `FAIL` | a Finding cites no source |

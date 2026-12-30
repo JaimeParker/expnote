@@ -190,7 +190,7 @@
 |---|---|
 | `LOOP.PLAN_UNLINKED` | 非豁免计划没有有效链接时被批准或关闭；补救说明指向 `plan link` / `plan request` |
 | `LOOP.PLAN_UNTESTED` | 关闭一条方法论来源的计划，但它没有有效的 `tests` 链接 |
-| `LOOP.NO_FINDING`、`LOOP.FINDING_UNRESOLVED` | 关闭计划，但它产出的 Finding 缺失或未收束（`details.findings`） |
+| `LOOP.FINDING_UNRESOLVED` | 关闭计划，但它产出的 Finding 未收束（`details.findings`）；没有 Finding 的计划可以关闭 |
 | `FINDING_NEEDS_PLAN_SOURCE` | 计划的 Finding 没有有效的结论或分析来源 |
 | `PLAN_EXEMPT` | 对 v14 迁移时豁免的计划执行 `plan link` / `plan request` |
 | `PLAN_ALREADY_APPROVED` | 对已批准且已有链接的计划执行 `plan link` / `plan request` |
@@ -205,7 +205,7 @@
 | `LOOP.PLAN_UNTESTED` | `FAIL` | 方法论来源的计划没有有效的 `tests` 链接 |
 | `LOOP.REVIEW_MARK_MISSING` | `FAIL` | 已确认的结论丢失了审阅标记 |
 | `LOOP.EXEMPTION_EMPTY` | `WARN`，只报一次 | v14 迁移发现豁免集为空 |
-| `LOOP.USER_PLAN_REMINDER` | `WARN` | 用户请求、但没有 `tests` 链接的计划被关闭；只是提醒 |
+| `LOOP.USER_PLAN_REMINDER` | `WARN` | 用户请求、没有 `tests` 链接的计划关闭时还有未收束的 Finding；只是提醒 |
 | `LOOP.REVIEW_OPEN` | `WARN` | Decision 处于审阅状态超过 14 天 |
 | `METHOD.PLAN_DANGLING` | `FAIL` | 链接指向研究索引中不存在的计划 |
 | `METHOD.FINDING_NO_SOURCE` | `FAIL` | Finding 没有引用任何来源 |

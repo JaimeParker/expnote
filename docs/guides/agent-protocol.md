@@ -230,8 +230,8 @@ Decisions to *under review*. A crash between the two steps leaves
 expnote methodology review --sync --apply --agent model-name
 ```
 
-Record what the plan found with a source that cites the plan's result note or a
-linked analysis (`FINDING_NEEDS_PLAN_SOURCE` otherwise):
+When the plan found something worth recording, add a Finding (optional) with a
+source that cites the plan's result note or a linked analysis (`FINDING_NEEDS_PLAN_SOURCE` otherwise):
 
 ```bash
 expnote methodology finding add --plan PLAN-001 \
@@ -241,19 +241,18 @@ expnote methodology finding add --plan PLAN-001 \
   --supports DSN-0001 --agent model-name --apply
 ```
 
-Closing a plan then has three gates:
+Closing a plan then has two gates:
 
 | Code | Gate |
 | --- | --- |
 | `LOOP.PLAN_UNLINKED` | a non-exempt plan with no link record |
-| `LOOP.NO_FINDING` | a plan with a `tests` link and no Finding from its result |
 | `LOOP.FINDING_UNRESOLVED` | a produced Finding not linked to the method and not marked no-consequence |
 
-`--force` skips the lifecycle gates, never this one. Link the Finding with
-`supports`/`contradicts`, or a `raised-in` Decision/Question/Risk, or mark it
-`finding no-consequence --reason` when the run taught nothing about the method. A
-user-requested plan without tests may close without a Finding and only gets the
-WARN reminder `LOOP.USER_PLAN_REMINDER`. A refused close may already have written
+A plan with no Finding closes. `--force` skips the lifecycle gates, never these.
+Link a produced Finding with `supports`/`contradicts`, or a `raised-in`
+Decision/Question/Risk, or mark it `finding no-consequence --reason`. For a
+user-requested plan without tests, an unresolved Finding does not block the close
+and only gives the WARN reminder `LOOP.USER_PLAN_REMINDER`. A refused close may already have written
 review marks; the error says so in `details.reviewMarksWritten`.
 
 ## Reading state, finding work

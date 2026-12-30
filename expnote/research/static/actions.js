@@ -469,7 +469,8 @@ export function evLabelEditor(ctx, data) {
 const IMPACTS = ["none", "weak", "moderate", "affects"];
 
 // The user's review of a first-read result: check the proposed deviation impact, then pass it or return it with remarks.
-export function resReviewPanel(ctx, n) {
+// `changed`: the text is no longer the one the agent submitted.
+export function resReviewPanel(ctx, n, { changed = false } = {}) {
   const fm = n.frontmatter || {};
   if (n.type !== "result" || fm.status !== "first-read" || !n.sha256) return null;
   const P = ctx.project;
@@ -505,6 +506,7 @@ export function resReviewPanel(ctx, n) {
     { class: "res-review", "aria-label": tt("core.actions.reviewThisResult") },
     h("h2", null, tt("core.actions.reviewThisResult")),
     h("p", { class: "muted small" }, tt("core.actions.reviewInstructions")),
+    changed ? h("p", { class: "small res-review-changed" }, tt("core.actions.reviewChanged")) : null,
     unlabelled.length ? h("div", { class: "review-labels-na" }, h("p", { class: "small" }, tt("core.actions.reviewLabelsNa")), h("ul", { class: "small" }, unlabelled.map((e) => h("li", null, h("a", { href: `#/p/${enc(P)}/ev/${enc(e.id)}` }, e.id), e.reason ? ` — ${e.reason}` : "")))) : null,
     h("label", { class: "reason-label" }, tt("core.actions.deviationImpactLabel"), select),
     h("label", { class: "reason-label" }, tt("core.actions.remarksLabel"), remarks),

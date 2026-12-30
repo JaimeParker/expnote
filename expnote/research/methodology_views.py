@@ -14,17 +14,56 @@ from urllib.parse import quote
 
 from expnote.research import agent_products, doc_kinds
 from expnote.research.annotation_store import awaiting_agents
+from expnote.research.carriers import SqliteCarrier
 from expnote.research.doc_ids import is_doc_number
 from expnote.research.doc_kinds import (  # noqa: F401
     DISCUSSION_DOC_KINDS,
     OVERVIEW_DOC_KINDS,
 )
+from expnote.research.errors import ResearchError
 from expnote.research.render import locate_anchor
 
 
-def doc_page_target(doc, *, project_id=None, version=None, ann=None):
+def _is_exec_plan(store, context, doc):
+    """True for the row of an exec-plan, which shares the `plan` kind: only the
+    `type` in the frontmatter of its text tells the two apart."""
+    from expnote.research.frontmatter import (
+        FrontmatterError,
+        load_frontmatter,
+        split_frontmatter,
+    )
+    from expnote.research.storage_paths import file_path
+
+    if doc.get("doc_kind") != "plan":
+        return False
+    try:
+        if doc.get("carrier") == "sqlite":
+            raw = SqliteCarrier(store).read(doc["doc_id"])
+        else:
+            raw = file_path(context.resolved, doc["file_key"]).read_bytes()
+        head = split_frontmatter((raw or b"").decode("utf-8-sig"))[0]
+        return bool(head) and load_frontmatter(head)[0].get("type") == "exec-plan"
+    except (OSError, UnicodeError, ResearchError, FrontmatterError):
+        return False
+
+
+def stored_page_target(store, context, doc, *, version=None, ann=None):
+    """`doc_page_target` of a stored row, on the page its note really has."""
+    return doc_page_target(
+        doc,
+        project_id=getattr(getattr(context, "entry", None), "id", None),
+        version=version,
+        ann=ann,
+        exec_plan=_is_exec_plan(store, context, doc),
+    )
+
+
+def doc_page_target(
+    doc, *, project_id=None, version=None, ann=None, exec_plan=False
+):
     """Where a document's page is, by kind: the methodology doc page for a
-    discussion doc, the plan/evidence/note page for an Overview doc.
+    discussion doc, the plan/evidence/note page for an Overview doc. An
+    exec-plan (`exec_plan`) is stored as a `plan` but has only a note page.
 
     Returns {kind, docKind, docId, ident, path, href, versionSeq, ann};
     `path` is the in-app route (the Web UI hash router's, e.g. `plan/<id>`,
@@ -36,14 +75,15 @@ def doc_page_target(doc, *, project_id=None, version=None, ann=None):
     kind = doc.get("doc_kind") if isinstance(doc, dict) else None
     doc_id = doc.get("doc_id") if isinstance(doc, dict) else None
     stem = Path(str(doc.get("file_key") or "")).stem if isinstance(doc, dict) else ""
-    prefix = doc_kinds.route_prefix(kind)
-    page_kind = doc_kinds.page_kind(kind)
+    paged = "result" if exec_plan else kind  # the kind whose page it reads on
+    prefix = doc_kinds.route_prefix(paged)
+    page_kind = doc_kinds.page_kind(paged)
     if kind in DISCUSSION_DOC_KINDS:
         ident, path = doc_id, f"{prefix}/{doc_id}"
     elif prefix is None:
         page_kind, ident, path = kind, doc_id, str(doc_id)
     else:
-        if kind == "plan":
+        if paged == "plan":
             ident = doc.get("note_uid") or doc.get("slug") or stem
         else:
             ident = doc.get("slug") or stem
@@ -929,9 +969,10 @@ def _annotation_payload(store, context, row, doc, text_for, outcomes):
         "awaitingAgents": awaiting_agents(row, _replies_of(store, row.get("id"))),
         **fields,
         "docKind": doc.get("doc_kind"),
-        "pageTarget": doc_page_target(
+        "pageTarget": stored_page_target(
+            store,
+            context,
             doc,
-            project_id=getattr(getattr(context, "entry", None), "id", None),
             version=row.get("version_seq"),
             ann=fields.get("address"),
         ),
@@ -1071,7 +1112,5 @@ def annotated_document(store, context, doc_id, *, version=None, lines=None,
         "docKind": doc.get("doc_kind"),
         "scope": {"kind": "doc", "id": doc_id},
         "addressPrefix": doc_id,
-        "pageTarget": doc_page_target(
-            doc, project_id=project, version=seq
-        ),
+        "pageTarget": stored_page_target(store, context, doc, version=seq),
     }

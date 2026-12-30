@@ -33,8 +33,8 @@ Gates on the way:
 - **`GATE_FAILED` (exit 1)** means the step is not ready; the output lists what
   is unmet.
 - **`confirmed`** needs a confirmed result for the plan.
-- **Close** refuses while any Finding the plan produced is unresolved
-  (`LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED`), and `--force` does not skip
+- **Close** does not need a Finding, but refuses while any Finding the plan
+  produced is unresolved (`LOOP.FINDING_UNRESOLVED`), and `--force` does not skip
   that gate.
 
 The text of a plan past `draft` changes only through a revision that the user

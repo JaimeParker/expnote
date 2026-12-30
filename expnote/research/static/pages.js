@@ -975,7 +975,7 @@ export class PlanDocPage extends OverviewDocPage {
       env.approvedRevision ? h("p", { class: "muted" },
         link(`#/p/${enc(P)}/revision/${enc(env.approvedRevision)}`,
           env.revisionOrigin === "imported-baseline" ? tt("core.pages.importedBaseline") : tt("core.pages.approvedRevision")),
-        env.sourceChanged ? tt("core.pages.obsidianChanges") : null,
+        env.sourceChanged ? tt("core.pages.textChanged") : null,
       ) : null,
       (env.submissions || []).map((item) => item.revise ? section(
         tt("core.revise.pending"),
@@ -1094,7 +1094,7 @@ function resReviewRecord(fm) {
   return rows.some(([, v]) => v) ? kv(rows) : null;
 }
 
-// ---- annotatable notes (result / analysis) --------------------------------------------------
+// ---- annotatable notes (result / analysis / exec-plan) --------------------------------------------------
 
 // The note header and foot are shared by the annotatable leaf (NoteDocPage) and the plain
 // reader (PlainNotePage), so a note looks the same whichever class mounts it.
@@ -1105,12 +1105,13 @@ function noteHeader(page, env, { review = false } = {}) {
     pageHead({
       crumbs: crumbsTo(page.ctx),
       title: n.title || n.stem,
-      chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord("muted", n.status) : null],
+      chips: [n.type ? chip(n.type, "muted") : null, n.status ? statusWord(n.type === "result" ? toneOf("res", n.status) : "muted", n.status) : null],
       meta: [env.ownerPlan ? pair(tt("core.pages.colPlan"), link(route.plan(page.ctx.project, env.ownerPlan.id), env.ownerPlan.id)) : null, h("span", { class: "muted" }, shownPath(n)), h("span", { class: "muted" }, tt("core.common.checksum", { sha: short(n.sha256) }))],
     }),
-    env.revisionHtml ? h("div", { class: "meta-line" },
-      review ? tt("core.pages.submittedVersion") : tt("core.pages.obsidianSource"),
-      link(review ? here : here + "?review=1", review ? tt("core.pages.currentSource") : tt("core.pages.reviewVersion")),
+    // The submitted text is a page of its own only while it is another text than this one.
+    env.revisionHtml && (review || env.sourceChanged) ? h("div", { class: "meta-line" },
+      review ? tt("core.pages.submittedVersion") : tt("core.pages.currentText"),
+      link(review ? here : here + "?review=1", review ? tt("core.pages.currentText") : tt("core.pages.submittedVersion")),
       env.sourceChanged ? chip(tt("core.pages.sourceChangedChip"), "warn") : null,
     ) : null,
     env.pendingPublication ? h("p", { class: "notice warn" }, tt("core.pages.pendingPublication")) : null,
@@ -1141,8 +1142,8 @@ function noteFoot(page, env, attachments) {
   ];
 }
 
-// The note reader both note pages share: the annotatable leaf (NoteDocPage: results and
-// analyses) and the plain reader (PlainNotePage: any other note, and a result's read-only
+// The note reader both note pages share: the annotatable leaf (NoteDocPage: results,
+// analyses and exec-plans) and the plain reader (PlainNotePage: any other note, and a result's read-only
 // `?review=1` view of its submitted revision). A note looks the same whichever mounts it.
 const withNoteReader = (Base) => class NoteReaderPage extends Base {
   // Written by placeCards() while a render is staged.
@@ -1155,20 +1156,16 @@ const withNoteReader = (Base) => class NoteReaderPage extends Base {
   showingReview(env) { return false; } // eslint-disable-line no-unused-vars
   htmlOf(env) { return (this.showingReview(env) ? env.revisionHtml : env?.html) || ""; }
   header(env) { return noteHeader(this, env, { review: this.showingReview(env) }); }
-  // A reviewed note (reviewShell) shows its review panel above the text, except on the source
-  // of a result whose submitted revision is the one under review.
+  // A reviewed note (reviewShell) shows its review panel above the text. An older version is not
+  // what the user passes or returns, so it has none.
   placeCards(env) {
-    const show = this.reviewShell(env) && (!env.revisionHtml || this.showingReview(env));
-    this._reviewPanel = show ? resReviewPanel(this.ctx, env.note) : null;
+    const show = this.reviewShell(env) && !this.isOlderVersion?.(env);
+    this._reviewPanel = show ? resReviewPanel(this.ctx, env.note, { changed: Boolean(env.sourceChanged) }) : null;
     return this._reviewPanel;
   }
-  // The shell's shortcut: the review panel, else the submitted version a first read reviews.
-  reviewShortcut(env) {
-    if (this._reviewPanel) return { target: this._reviewPanel, label: tt("core.pages.goToReview") };
-    if (!this.showingReview(env) && env.revisionHtml && env.note.status === "first-read") {
-      return { href: this.hereHref(env) + "?review=1", label: tt("core.pages.reviewVersion") };
-    }
-    return null;
+  // The shell's shortcut: the review panel.
+  reviewShortcut(env) { // eslint-disable-line no-unused-vars
+    return this._reviewPanel ? { target: this._reviewPanel, label: tt("core.pages.goToReview") } : null;
   }
   footSections(env, { attachments }) { return noteFoot(this, env, attachments); }
 };
@@ -1187,7 +1184,19 @@ export class AnalysisDocPage extends NoteDocPage {
   static docKind = "analysis";
 }
 
-const isAnnotatableNote = (data) => ["result", "research-analysis", "research-guide"].includes(data?.note?.type);
+// An exec-plan is stored and annotated under the plan kind, but it reads as a note.
+export class ExecPlanDocPage extends NoteDocPage {
+  static docKind = "plan";
+}
+
+// The leaf class of each annotatable note type; any other note is plain.
+const NOTE_LEAVES = {
+  result: ResultDocPage,
+  "research-analysis": AnalysisDocPage,
+  "research-guide": AnalysisDocPage,
+  "exec-plan": ExecPlanDocPage,
+};
+const noteLeaf = (data) => NOTE_LEAVES[data?.note?.type] || null;
 
 // A plain note (no annotation block), and a result's read-only ?review=1 view of the
 // submitted revision: the shared reader, with the note header and foot.
@@ -1214,20 +1223,20 @@ async function notePage(ctx) {
     // source view take over.
     const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`);
     const data = body.data;
-    const plain = data.revisionHtml || !isAnnotatableNote(data);
-    const Leaf = plain ? PlainNotePage : data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
+    const plain = data.revisionHtml || !noteLeaf(data);
+    const Leaf = plain ? PlainNotePage : noteLeaf(data);
     // The plain reader reuses this payload; an annotatable leaf fetches its own (annotations=1).
     const page = new Leaf(ctx, plain ? { onToast, seedEnv: data } : { onToast });
     const { node, title } = await page.start();
     return { node, title, page, dispose: () => page.destroy() };
   }
   // Probe with annotations=1 and the version of the address: an annotatable
-  // note (result/analysis) mounts its leaf class on this same payload; a plain
+  // note (result/analysis/exec-plan) mounts its leaf class on this same payload; a plain
   // note carries no annotation block and renders exactly as before.
   const body = await ctx.api(`${base(P)}/note/${enc(ctx.arg)}`, annotationParams(ctx));
   const data = body.data;
-  if (data?.annotation && isAnnotatableNote(data)) {
-    const PageClass = data.note.type === "result" ? ResultDocPage : AnalysisDocPage;
+  const PageClass = noteLeaf(data);
+  if (data?.annotation && PageClass) {
     const page = new PageClass(ctx, { onToast, seedEnv: data });
     const { node, title } = await page.start();
     return { node, title, page, dispose: () => page.destroy() };

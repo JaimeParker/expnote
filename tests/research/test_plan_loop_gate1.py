@@ -991,7 +991,8 @@ def test_a_refused_close_names_the_review_marks_it_already_wrote(monkeypatch):
 
     def refuse(view, plan_id):
         raise ResearchError(
-            "LOOP.NO_FINDING", "no Finding", exit_code=5, remediation="add one",
+            "LOOP.FINDING_UNRESOLVED", "unresolved", exit_code=5,
+            remediation="link it",
             details={"x": 1},
         )
 
@@ -999,13 +1000,14 @@ def test_a_refused_close_names_the_review_marks_it_already_wrote(monkeypatch):
     view = SimpleNamespace(snapshot=None)
     with pytest.raises(ResearchError) as error:
         mp.preflight_close(view, PLAN, apply=True, command="plan close")
-    assert error.value.code == "LOOP.NO_FINDING" and error.value.exit_code == 5
-    assert error.value.remediation.startswith("add one")
+    assert error.value.code == "LOOP.FINDING_UNRESOLVED"
+    assert error.value.exit_code == 5
+    assert error.value.remediation.startswith("link it")
     assert "already written review marks for DSN-0001" in error.value.remediation
     assert error.value.details == {"x": 1, "reviewMarksWritten": marks}
     # A dry run, and a repair that wrote nothing, leave the refusal as it is.
     with pytest.raises(ResearchError) as plain:
         mp.preflight_close(view, PLAN, apply=False, command="plan close")
-    assert plain.value.remediation == "add one" and "reviewMarksWritten" not in (
+    assert plain.value.remediation == "link it" and "reviewMarksWritten" not in (
         plain.value.details
     )

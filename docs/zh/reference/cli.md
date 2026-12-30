@@ -484,9 +484,10 @@ record id 或 stem。在 SQLite 承载的项目里，`ev publish` 和 `res publi
 非豁免计划没有有效链接时，`plan submit` 和 `plan advance --to approved` 会被拒绝
 （`LOOP.PLAN_UNLINKED`，退出码 `5`）。链接来自
 `methodology plan link <plan> --tests DSN-… --prediction "…"`（agent 的预测）或
-`methodology plan request <plan> --quote|--choice`（用户的请求）。只要还有未收束的
-Finding，`plan close` 和 `plan advance --to closed` 都会被拒绝（`LOOP.NO_FINDING`、
-`LOOP.FINDING_UNRESOLVED`）；`--force` 不能跳过这道关。在 v14 迁移时已存在的计划
+`methodology plan request <plan> --quote|--choice`（用户的请求）。Finding 是可选的，
+没有 Finding 也能关闭计划。但计划产出的 Finding 只要还有未收束的，`plan close` 和
+`plan advance --to closed` 都会被拒绝（`LOOP.FINDING_UNRESOLVED`）；`--force` 不能跳过
+这道关。在 v14 迁移时已存在的计划
 属于豁免计划（`PLAN_EXEMPT`）。
 
 `plan revise` 为已批准计划的正文提出一个新版本（状态为 `approved`、`running`、`read-out`

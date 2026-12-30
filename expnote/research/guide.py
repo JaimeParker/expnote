@@ -368,8 +368,9 @@ RESEARCH_GUIDE = {
                 "user-review deliverable blocks with "
                 "FLOW.EVIDENCE_REVIEW; remediate via `ev label show` + "
                     "`ev label commit`), confirmed needs a first-read "
-            "RES, close needs a confirmed RES plus a resolved "
-                "Finding (a refused applied close reports "
+            "RES, close needs a confirmed RES; Findings are optional, "
+                "but one the plan produced must be resolved "
+                "(a refused applied close reports "
                 "error.details.reviewMarksWritten). Strict split "
                     "sequence: plan submit (with --workflow) > user "
                 "approves > plan checklist > plan running > exec "
@@ -721,8 +722,9 @@ RESEARCH_GUIDE = {
             ),
             _step(
                 "expnote plan advance <PLAN_ID> --to confirmed --apply",
-                "after the review passed (confirmed RES + resolved Finding gate the "
-                "close; refused applied close: error.details.reviewMarksWritten); "
+                "after the review passed (a confirmed RES gates the close, and so "
+                "does an unresolved Finding; Findings are optional; refused applied "
+                "close: error.details.reviewMarksWritten); "
                 "then --to closed --decision <DECISION_ID>",
                 available=True,
             ),

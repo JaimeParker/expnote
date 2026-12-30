@@ -465,6 +465,31 @@ def test_document_refs_open_the_page_of_the_note_they_are(world):
     assert "/methodology/doc/" not in "".join(by_type.values())
 
 
+def test_page_targets_open_the_page_of_the_note_they_are(world):
+    """The `pageTarget` of a stored exec-plan names its note page: the plan page
+    has no such plan. A plan keeps its plan page."""
+    from expnote.research.methodology_views import annotated_document
+
+    client = TestClient(create_research_app(), base_url="http://127.0.0.1:8812")
+    with open_view(PID) as view, AnnotationStore.open_for_preview(PID) as store:
+        targets = {
+            note.type: annotated_document(store, view.context, note.doc_id)[
+                "pageTarget"
+            ]
+            for note in view.snapshot.notes
+            if note.carrier == "sqlite" and note.type in ("plan", "exec-plan")
+        }
+    assert targets["plan"]["path"] == "plan/PLAN-1"
+    assert targets["exec-plan"]["kind"] == "note"
+    assert targets["exec-plan"]["href"].startswith(f"#/p/{PID}/note/")
+    page = client.get(
+        f"/api/research/projects/{PID}/{targets['exec-plan']['path']}",
+        params={"annotations": "1"},
+    )
+    assert page.status_code == 200, page.text
+    assert page.json()["data"]["annotation"]["docId"] == targets["exec-plan"]["docId"]
+
+
 def test_an_overview_annotation_opens_on_the_page_of_its_carried_note(world):
     """A published annotation of a SQLite-carried Overview document resolves to
     the plan / evidence page of that note (with `?ann=`), never to the

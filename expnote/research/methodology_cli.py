@@ -1702,10 +1702,8 @@ def _show_record_extras(store, context, kind, rec_id, record, data):
         except ResearchError:
             doc_row = None
         if doc_row is not None:
-            data["pageTarget"] = mv.doc_page_target(
-                doc_row,
-                project_id=context.entry.id,
-                version=seq,
+            data["pageTarget"] = mv.stored_page_target(
+                store, context, doc_row, version=seq
             )
     topic = None
     if kind == "topic":
@@ -1730,9 +1728,10 @@ def _show_record_extras(store, context, kind, rec_id, record, data):
                 except ResearchError:
                     doc_row = None
                 if doc_row is not None:
-                    data["pageTarget"] = mv.doc_page_target(
+                    data["pageTarget"] = mv.stored_page_target(
+                        store,
+                        context,
                         doc_row,
-                        project_id=context.entry.id,
                         version=ann_row.get("version_seq"),
                         ann=fields.get("address"),
                     )

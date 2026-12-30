@@ -561,8 +561,6 @@ def _produced_status(conn, plan_id):
 
 
 def _user_plan_reminder(produced):
-    if not produced:
-        return "the plan's result analysis has no recorded Finding"
     unresolved = [rec_id for rec_id, resolved in produced if not resolved]
     if unresolved:
         return (
@@ -573,7 +571,11 @@ def _user_plan_reminder(produced):
 
 
 def require_close_findings(view, plan_id):
-    """Check the methodology close gate and return a reminder when applicable."""
+    """Check the methodology close gate and return a reminder when applicable.
+
+    Findings are optional: a plan closes without one. A Finding it did produce
+    needs a source from the plan and, for a tested plan, a resolution.
+    """
     with read_plan_store(view.project_id) as conn:
         if conn is None and workflow_exempt(view.project_id, plan_id):
             return []
@@ -609,15 +611,6 @@ def require_close_findings(view, plan_id):
                 return []
             message = f"{plan_id}: {reminder}"
             return [{"code": "LOOP.USER_PLAN_REMINDER", "message": message}]
-        if not produced:
-            raise ResearchError(
-                "LOOP.NO_FINDING",
-                f"{plan_id} has no recorded Finding from its result analysis",
-                exit_code=5,
-                remediation=f"expnote methodology finding add --plan {plan_id} "
-                "--source <plan result analysis> --statement <finding> "
-                "--grade <grade> --apply",
-            )
         unresolved = [rec_id for rec_id, resolved in produced if not resolved]
         if unresolved:
             raise ResearchError(

@@ -61,7 +61,7 @@ methodology 记录的项目上的 `METHOD.*` 和 `LOOP.*` 代码。它把库当�
 
 ```bash
 expnote check --project example --json
-expnote check --project example --level FAIL --code LOOP.NO_FINDING --json
+expnote check --project example --level FAIL --code LOOP.PLAN_UNTESTED --json
 expnote check --project example --plan PLAN-001 --json
 expnote check --project example --compat vault-py --json   # 隐藏新代码
 ```
@@ -123,20 +123,6 @@ expnote methodology plan request PLAN-002 --quote "<the words the user typed>" \
 
 这两条命令报 `PLAN_EXEMPT` 是相反的情况：这个 plan 在 schema-14 迁移时被豁免，
 保留旧 workflow。
-
-### `LOOP.NO_FINDING`（退出 5）
-
-plan 有活跃的 `tests` 链接，但没有来自它结果分析的 Finding。记一条，引用 result
-笔记或关联的分析：
-
-```bash
-expnote methodology finding add --plan PLAN-001 --statement "…" --grade toy \
-  --source "{\"kind\": \"plan-material\", \"planPart\": \"result\", \"target\": \"RES-PLAN-001\"}" \
-  --supports DSN-0001 --agent model-name --apply
-```
-
-如果这次 run 对方法什么都没说明，就记一条 Finding 并把它标成
-`finding no-consequence --reason`。
 
 ### `LOOP.FINDING_UNRESOLVED`（退出 5）
 

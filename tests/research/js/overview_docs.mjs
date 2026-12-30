@@ -32,7 +32,7 @@ globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', u
 globalThis.innerWidth = 1200; globalThis.innerHeight = 800;
 document.compatMode = 'CSS1Compat';
 dom.setToken('tok123');
-const {PAGES, PlanDocPage, EvidenceDocPage, ResultDocPage, AnalysisDocPage} = await import('/research/pages.js');
+const {PAGES, PlanDocPage, EvidenceDocPage, ResultDocPage, AnalysisDocPage, ExecPlanDocPage} = await import('/research/pages.js');
 const {annotationDocTarget} = await import('/research/methodology.js');
 const enc = encodeURIComponent;
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -347,7 +347,7 @@ function noteEnv(type, stem, kind, docId) {
 // The note route (`PAGES.note`, which reads the note once to choose its class) opens the version
 // its address names. The version select shows what is on the page: a pick moves the address, and
 // the page it opens draws its own select, so a declined or repeated pick never leaves it wrong.
-for (const [type, kind] of [['result', 'result'], ['research-analysis', 'analysis']]) {
+for (const [type, kind] of [['result', 'result'], ['research-analysis', 'analysis'], ['exec-plan', 'plan']]) {
   const calls = [];
   const versions = [{version_seq: 1, annotation_count: 0}, {version_seq: 2, annotation_count: 0}];
   const api = async (path, params) => {
@@ -379,6 +379,69 @@ for (const [type, kind] of [['result', 'result'], ['research-analysis', 'analysi
   view.dispose();
 }
 console.log('note route: the version in the address passed');
+// An exec-plan is stored under the plan kind but reads on the note page, with its annotations.
+{
+  const env = noteEnv('exec-plan', 'PLAN-900A-S1', 'plan', 'PLAN-900A-S1');
+  env.note.planRevision = 'abc123def';
+  const view = await PAGES.note(makeCtx({arg: 'PLAN-900A-S1', api: async () => ({ok: true, data: env})}).ctx);
+  document.body.append(view.node);
+  await settle();
+  assert.ok(view.page instanceof ExecPlanDocPage, 'an annotatable leaf, not the plain reader');
+  assert.equal(view.page.writeBase(), '/projects/mockid/documents/plan/PLAN-900A-S1');
+  assert.equal(view.page.hrefForVersion(1, env), '#/p/mockid/note/PLAN-900A-S1?v=1');
+  assert.equal(view.node.byClass('review-reader').length, 0, 'an exec-plan has no result review');
+  assert.ok(view.node.byClass('doc-foot')[0].byTag('a').some(a => a.getAttribute('href') === '#/p/mockid/revision/abc123def'), 'the plan version it was frozen under stays in the foot');
+  view.dispose();
+  // The record page of the document opens the page the server names.
+  const pageTarget = {kind: 'note', docKind: 'plan', docId: 'PLAN-900A-S1', ident: 'PLAN-900A-S1', path: 'note/PLAN-900A-S1', href: '#/p/mockid/note/PLAN-900A-S1?v=1', versionSeq: 1};
+  const record = {id: 'PLAN-900A-S1', kind: 'document', doc_id: 'PLAN-900A-S1', doc_kind: 'plan', note_uid: 'PLAN-900A-S1'};
+  const page = await PAGES.m(makeCtx({arg: 'PLAN-900A-S1', api: async () => ({ok: true, data: {record, pageTarget, links: {out: [], in: []}, sources: [], history: [], words: [], supersededBy: []}})}).ctx);
+  const hrefs = page.node.byTag('a').map(a => String(a.getAttribute('href')));
+  assert.ok(hrefs.some(href => href.startsWith('#/p/mockid/note/PLAN-900A-S1')), 'the record opens the note page');
+  assert.ok(!hrefs.some(href => href.includes('/plan/PLAN-900A-S1')), 'never a plan page that does not exist');
+  console.log('exec-plan leaf: note page, annotations, links passed');
+}
+// ---- A result waiting for the user's review says so on its own page ----
+{
+  const open = async (over = {}, params = '') => {
+    const env = {...noteEnv('result', 'RES--PLAN-900A read', 'result', 'DOC-0044'), revisionHtml: '<p>submitted version words</p>', sourceChanged: false, ...over.env};
+    Object.assign(env.note, {status: 'first-read', frontmatter: {status: 'first-read', deviation_impact: 'none'}}, over.note);
+    Object.assign(env.annotation, over.annotation);
+    const view = await PAGES.note(makeCtx({arg: 'RES--PLAN-900A read', params, api: async () => ({ok: true, data: env})}).ctx);
+    document.body.append(view.node);
+    await settle();
+    return view;
+  };
+  const hrefs = (node) => node.byTag('a').map(a => a.getAttribute('href') || '');
+  const status = (node) => node.byClass('page-head')[0].byClass('status')[0];
+
+  const waiting = await open();
+  assert.equal(waiting.node.byClass('res-review').length, 1, 'the page a result opens on carries the review card');
+  assert.match(waiting.node.byClass('res-review')[0].textContent, /awaiting your review/i);
+  assert.equal(waiting.node.byClass('res-review-changed').length, 0, 'the text is the submitted one: nothing to warn about');
+  assert.equal(status(waiting.node).getAttribute('data-tone'), 'warn', 'the status is coloured as waiting for the user');
+  assert.ok(!hrefs(waiting.node).some(href => href.includes('review=1')), 'the same text is not offered as a second page');
+  assert.doesNotMatch(waiting.node.textContent, /Obsidian/, 'no storage is named');
+  waiting.dispose();
+
+  const changed = await open({env: {sourceChanged: true}});
+  assert.equal(changed.node.byClass('res-review').length, 1, 'a changed text still waits for the review');
+  assert.equal(changed.node.byClass('res-review-changed').length, 1, 'and says it is not the text submitted');
+  assert.ok(hrefs(changed.node).some(href => href.endsWith('?review=1')), 'the submitted text is linked');
+  assert.match(changed.node.textContent, /Submitted version/);
+  assert.doesNotMatch(changed.node.textContent, /Obsidian/);
+  changed.dispose();
+
+  const older = await open({annotation: {versionSeq: 1, matchedVersionSeq: 1, versions: [{version_seq: 1, annotation_count: 0}, {version_seq: 2, annotation_count: 0}], capabilities: {annotate: false, readonlyReason: 'historical version'}}}, 'v=1');
+  assert.equal(older.node.byClass('res-review').length, 0, 'an older version is not what the user reviews');
+  older.dispose();
+
+  const passed = await open({note: {status: 'confirmed', frontmatter: {status: 'confirmed', reviewed_by: 'user'}}});
+  assert.equal(passed.node.byClass('res-review').length, 0, 'a confirmed result asks for nothing');
+  assert.equal(status(passed.node).getAttribute('data-tone'), 'ok');
+  passed.dispose();
+  console.log('result review card: on the page itself passed');
+}
 // ---- Result ?review=1: legacy review view, never annotations=1 ----
 {
   const calls = [];

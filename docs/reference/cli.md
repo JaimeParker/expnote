@@ -559,9 +559,9 @@ or the `sha256` from `methodology doc show <stem> --json` for its appendix;
 valid link (`LOOP.PLAN_UNLINKED`, exit `5`). A link comes from
 `methodology plan link <plan> --tests DSN-… --prediction "…"` (the agent's
 prediction) or `methodology plan request <plan> --quote|--choice` (the user's
-request). `plan close` and `plan advance --to closed` refuse while a produced
-Finding is unresolved (`LOOP.NO_FINDING`, `LOOP.FINDING_UNRESOLVED`); `--force`
-does not skip that gate. A plan that existed at the v14 migration is exempt
+request). Findings are optional: a plan closes without one. `plan close` and
+`plan advance --to closed` refuse while a Finding the plan produced is unresolved
+(`LOOP.FINDING_UNRESOLVED`); `--force` does not skip that gate. A plan that existed at the v14 migration is exempt
 (`PLAN_EXEMPT`).
 
 `plan revise` proposes a new version of the text of an approved plan (`approved`,

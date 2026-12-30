@@ -173,6 +173,8 @@ def test_repair_a_committed_result_without_marks(world, repair):
         dsn = decision(store)
         qst = ms.new_question(store, text="How reliable is it?", by=AGENT)
     link_plan(dsn, qst)
+    if repair != "sync":
+        finding()  # unresolved, so the close is refused after the repair
     for code, rows in checks():
         assert code == 1, rows
         missing = {
@@ -192,10 +194,10 @@ def test_repair_a_committed_result_without_marks(world, repair):
         assert set(select("SELECT DISTINCT marked_by FROM review_marks")) == {(AGENT,)}
     else:
         dry = close(repair, apply=False)
-        assert dry["error"]["code"] == "LOOP.NO_FINDING", dry
+        assert dry["error"]["code"] == "LOOP.FINDING_UNRESOLVED", dry
         assert not select("SELECT * FROM review_marks")
         refused = close(repair)
-        assert refused["error"]["code"] == "LOOP.NO_FINDING", refused
+        assert refused["error"]["code"] == "LOOP.FINDING_UNRESOLVED", refused
     assert len(select("SELECT * FROM review_marks")) == 2
     assert select("SELECT status FROM method_decisions WHERE rec_id=?", dsn) == [
         ("review",)
@@ -220,14 +222,32 @@ def test_a_returned_result_records_no_marks(world):
     ]
 
 
-def test_a_retracted_finding_does_not_satisfy_the_close_gate(world):
+@pytest.mark.parametrize("path", ["close", "advance", "gui"])
+@pytest.mark.parametrize("requested", [False, True])
+def test_a_tested_plan_closes_without_a_finding(world, path, requested):
+    with AnnotationStore.open("mockid") as store:
+        dsn = decision(store)
+    link_plan(dsn, requested=requested)
+    result = gui_close(world) if path == "gui" else close(path)
+    assert result["ok"], result
+    assert not [w for w in result["warnings"] if w["code"].startswith("LOOP.")]
+    # The Decision it tested is still handed to the user for review.
+    assert select("SELECT status FROM method_decisions WHERE rec_id=?", dsn) == [
+        ("review",)
+    ]
+    for code, rows in checks():
+        assert code == 0, [row for row in rows if row["level"] == "FAIL"]
+        assert not [row for row in rows if row["code"].startswith("LOOP.")]
+
+
+def test_a_retracted_finding_does_not_block_the_close(world):
     with AnnotationStore.open("mockid") as store:
         qst = ms.new_question(store, text="Does it recur?", by=AGENT)
     link_plan(qst)
     one = finding()
     m("finding", "retract", one, "--reason", "Redundant.", apply=True)
-    refused = close()
-    assert refused["error"]["code"] == "LOOP.NO_FINDING", refused
+    result = close()
+    assert result["_exit"] == 0, result
 
 
 @pytest.mark.parametrize("path", ["close", "advance"])
@@ -237,10 +257,10 @@ def test_tested_plan_close_gate(world, path, resolution):
     with AnnotationStore.open("mockid") as store:
         qst = ms.new_question(store, text="Does it recur?", by=AGENT)
     link_plan(qst, requested=resolution == "contradicts")
-    assert close(path)["error"]["code"] == "LOOP.NO_FINDING"
-    if path == "close":
-        assert close(path, force=True)["error"]["code"] == "LOOP.NO_FINDING"
     one, two = finding(), finding()
+    if path == "close":
+        forced = close(path, force=True)
+        assert forced["error"]["code"] == "LOOP.FINDING_UNRESOLVED", forced
     refused = close(path)
     assert refused["error"]["code"] == "LOOP.FINDING_UNRESOLVED", refused
     assert refused["error"]["details"]["findings"] == [one, two]
@@ -260,18 +280,21 @@ def test_tested_plan_close_gate(world, path, resolution):
 
 @pytest.mark.parametrize("path", ["close", "advance"])
 @pytest.mark.parametrize("findings", [False, True])
-def test_user_plan_without_live_tests_only_warns(world, path, findings):
+def test_user_plan_without_live_tests_only_warns_of_an_unresolved_finding(
+    world, path, findings,
+):
     link_plan(requested=True)
     if findings:
         finding()
     result = close(path)
     assert result["_exit"] == 0, result
-    assert {w["code"] for w in result["warnings"]} >= {"LOOP.USER_PLAN_REMINDER"}
+    reminder = "LOOP.USER_PLAN_REMINDER"
+    assert (reminder in {w["code"] for w in result["warnings"]}) is findings
     for code, rows in checks():
         assert code == 0, [row for row in rows if row["level"] == "FAIL"]
-        assert ("LOOP.USER_PLAN_REMINDER", "WARN") in {
+        assert ((reminder, "WARN") in {
             (row["code"], row["level"]) for row in rows
-        }
+        }) is findings
 
 
 @pytest.mark.parametrize("path", ["close", "advance"])
@@ -357,6 +380,7 @@ def test_warning_codes_are_non_blocking_in_both_checks(world, monkeypatch):
             ms.approve_ruling(store, rec, text_id=text_id,
                               by=ms.quoted("Use a sample.", relayed_by=AGENT))
     link_plan(requested=True)
+    finding()
     assert close()["_exit"] == 0
     expected = {
         ("METHOD.DECISION_NO_FINDING", dsn), ("METHOD.QUESTION_STALE", qst),
@@ -437,14 +461,12 @@ def test_removing_the_last_plan_citation_blocks_close(world, tmp_path, path):
 
 
 @pytest.mark.parametrize("path", ["close", "advance"])
-def test_withdrawn_test_target_still_requires_a_finding(world, path):
+def test_withdrawn_test_target_still_requires_resolved_findings(world, path):
     with AnnotationStore.open("mockid") as store:
         dsn = decision(store, decided=False)
     link_plan(dsn, requested=True)
     with AnnotationStore.open("mockid") as store:
         ms.withdraw_decision(store, dsn, by=AGENT, reason="Placeholder withdrawal.")
-    result = close(path)
-    assert result["error"]["code"] == "LOOP.NO_FINDING", result
     finding()
     result = close(path)
     assert result["error"]["code"] == "LOOP.FINDING_UNRESOLVED", result
@@ -547,9 +569,9 @@ def gui_close(world):
 
 
 @pytest.mark.parametrize("path", ["close", "advance", "gui"])
-@pytest.mark.parametrize("retract_before_commit", [False, True])
+@pytest.mark.parametrize("unresolve_before_commit", [False, True])
 def test_close_checks_and_commits_under_the_methodology_lock(
-    world, monkeypatch, path, retract_before_commit,
+    world, monkeypatch, path, unresolve_before_commit,
 ):
     with AnnotationStore.open("mockid") as store:
         qst = ms.new_question(store, text="Does it recur?", by=AGENT)
@@ -566,9 +588,7 @@ def test_close_checks_and_commits_under_the_methodology_lock(
 
     def race(*args, **kwargs):
         with writeback.write_lock(context), AnnotationStore.open("mockid") as store:
-            ms.retract_finding(
-                store, rec_id, by=AGENT, reason="Placeholder retraction."
-            )
+            ms.clear_no_consequence(store, rec_id, by=AGENT)
         return plan_changes(*args, **kwargs)
 
     def require_lock():
@@ -591,14 +611,14 @@ def test_close_checks_and_commits_under_the_methodology_lock(
                 require_lock()
                 commits_checked.append(1)
 
-    if retract_before_commit:
+    if unresolve_before_commit:
         monkeypatch.setattr(writes, "plan_changes", race)
     else:
         monkeypatch.setattr(writeback, "_apply_one", apply_under_lock)
         monkeypatch.setattr(DecisionStore, "transaction", commit_under_lock)
     result = gui_close(world) if path == "gui" else close(path)
-    if retract_before_commit:
-        assert result["error"]["code"] == "LOOP.NO_FINDING", result
+    if unresolve_before_commit:
+        assert result["error"]["code"] == "LOOP.FINDING_UNRESOLVED", result
     else:
         assert result["ok"] and writes_checked, result
         if path != "advance":

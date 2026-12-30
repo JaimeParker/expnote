@@ -17,6 +17,7 @@ DISCUSSIONS = BASE + "/discussions"
 PLAN_ID = "PLAN-900A"
 EV_STEM = "EV--PLAN-900A 演示"
 RES_STEM = "RES--PLAN-900A 判读"
+EXEC_STEM = "执行方案--PLAN-900A S1"
 ANALYSIS_PATH = "analysis/Toy guide.md"
 ANALYSIS_TEXT = """---
 type: research-analysis
@@ -396,6 +397,48 @@ def test_result_note_annotations(tmp_path):
         },
     )
     assert created.status_code == 200, created.text
+
+
+def test_exec_plan_note_annotations(tmp_path):
+    """An exec-plan is stored under the `plan` kind but reads on the note page:
+    that page carries its annotations, and the links made from its record open
+    that page, not a plan page."""
+    client, headers, _, _ = _world(tmp_path)
+    first = client.get(
+        f"{BASE}/note/{EXEC_STEM}", params={"annotations": "1", "refresh": "true"}
+    )
+    assert first.status_code == 200, first.text
+    block = first.json()["data"]["annotation"]
+    assert (block["kind"], block["registered"]) == ("plan", False)
+    created = client.post(
+        f"{BASE}/documents/plan/{EXEC_STEM}/annotations",
+        headers=headers,
+        json={
+            "body": "exec note",
+            "anchor": {"exact": "A > B"},
+            "expectedSha256": block["sha256"],
+        },
+    )
+    assert created.status_code == 200, created.text
+    made = created.json()["data"]
+    for version in ({}, {"version": "1"}):
+        shown = client.get(
+            f"{BASE}/note/{EXEC_STEM}", params={"annotations": "1", **version}
+        )
+        assert shown.status_code == 200, shown.text
+        data = shown.json()["data"]
+        assert data["note"]["type"] == "exec-plan"
+        assert data["annotation"]["docId"] == made["docId"]
+        (row,) = data["annotation"]["annotations"]
+        assert row["address"] == made["annotation"]["address"]
+        assert "data-block-idx" in data["html"]
+
+    for ident in (made["docId"], made["annotation"]["id"]):
+        record = client.get(f"{BASE}/methodology/records/{ident}")
+        assert record.status_code == 200, record.text
+        target = record.json()["data"]["pageTarget"]
+        assert (target["kind"], target["docKind"]) == ("note", "plan")
+        assert client.get(f"{BASE}/{target['path']}").status_code == 200
 
 
 # The methodology document payload before this refactor (discuss_web

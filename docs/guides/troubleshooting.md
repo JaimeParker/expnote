@@ -65,7 +65,7 @@ refreshes the note index unless you pass `--no-refresh`.
 
 ```bash
 expnote check --project example --json
-expnote check --project example --level FAIL --code LOOP.NO_FINDING --json
+expnote check --project example --level FAIL --code LOOP.PLAN_UNTESTED --json
 expnote check --project example --plan PLAN-001 --json
 expnote check --project example --compat vault-py --json   # hide the new codes
 ```
@@ -132,20 +132,6 @@ expnote methodology plan request PLAN-002 --quote "<the words the user typed>" \
 
 `PLAN_EXEMPT` on those two commands is the opposite case: the plan was exempted at
 the schema-14 migration and keeps its old workflow.
-
-### `LOOP.NO_FINDING` (exit 5)
-
-The plan has a live `tests` link and no Finding from its result analysis. Record
-one, citing the result note or a linked analysis:
-
-```bash
-expnote methodology finding add --plan PLAN-001 --statement "…" --grade toy \
-  --source "{\"kind\": \"plan-material\", \"planPart\": \"result\", \"target\": \"RES-PLAN-001\"}" \
-  --supports DSN-0001 --agent model-name --apply
-```
-
-If the run taught nothing about the method, record one Finding and mark it
-`finding no-consequence --reason`.
 
 ### `LOOP.FINDING_UNRESOLVED` (exit 5)
 

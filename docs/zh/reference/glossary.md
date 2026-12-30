@@ -70,7 +70,7 @@
 
 **计划（Plan）**
 : 用户编写的、驱动一次实验的方法论笔记。批准之前它需要链接到一条 Decision 或
-  Question，并由 Finding 收束。
+  Question。它可以产出 Finding，但不是必须。
 
 **豁免计划（Exempt plan）**
 : 在库迁移到 schema v14 时已存在的计划。它免于链接要求和结题闸门，所以继承下来
@@ -121,8 +121,8 @@
 
 **Finding（`FND-`）**
 : 一条带等级（`real-training`、`toy`、`derivation`、`literature`）和至少一个
-  来源的陈述。Finding 可以用理由标为 *no consequence*，也可以撤回。它是收束
-  一份计划循环的东西。
+  来源的陈述。Finding 可以用理由标为 *no consequence*，也可以撤回。
+  Finding 是可选的，没有它也能关闭计划。
 
 **Risk（`RSK-`）**
 : 一个已知风险及其兜底方案。风险成真时，挂在它上面的 Decision 进入 review。

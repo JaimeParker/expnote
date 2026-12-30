@@ -77,7 +77,7 @@ has a profile note and, usually, a linked run-registry workspace.
 
 **Plan**
 : A user-authored methodology note that drives one experiment. It needs a link to
-  a Decision or Question before approval, and Findings close it.
+  a Decision or Question before approval. It may record Findings; they are optional.
 
 **Exempt plan**
 : A plan that existed when the store migrated to schema v14. It is exempt from the
@@ -137,7 +137,7 @@ ids on an adopted project.
 **Finding (`FND-`)**
 : A statement with a grade (`real-training`, `toy`, `derivation`, `literature`)
   and at least one source. A Finding can be marked *no consequence* with a reason,
-  or retracted. It is what closes a plan's loop.
+  or retracted. Findings are optional: a plan closes without one.
 
 **Risk (`RSK-`)**
 : A known risk and its fallback. Realizing a risk puts the Decisions that hang on

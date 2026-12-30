@@ -89,7 +89,6 @@ REMEDIATIONS = {
     "--sections methodology",
     "LOOP.PLAN_UNLINKED": "record a methodology plan link or plan request",
     "LOOP.PLAN_UNTESTED": "add a tests link or withdraw the plan",
-    "LOOP.NO_FINDING": "record a Finding citing the plan result analysis",
     "LOOP.FINDING_UNRESOLVED": "link each Finding to methodology or mark it "
     "as having no consequence",
     "LOOP.REVIEW_MARK_MISSING": "run expnote methodology review --sync --apply",

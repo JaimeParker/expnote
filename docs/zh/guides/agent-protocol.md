@@ -209,7 +209,7 @@ expnote plan revise PLAN-001 --from-file body.md --expected-sha256 <sha256> \
 expnote methodology review --sync --apply --agent model-name
 ```
 
-记录 plan 发现了什么，来源必须引用 plan 的 result 笔记或关联的分析
+plan 有值得记录的发现时，加一条 Finding（可选），来源必须引用 plan 的 result 笔记或关联的分析
 （否则 `FINDING_NEEDS_PLAN_SOURCE`）：
 
 ```bash
@@ -220,18 +220,17 @@ expnote methodology finding add --plan PLAN-001 \
   --supports DSN-0001 --agent model-name --apply
 ```
 
-关闭 plan 有三道门：
+关闭 plan 有两道门：
 
 | 代码 | 门 |
 | --- | --- |
 | `LOOP.PLAN_UNLINKED` | 非豁免 plan 没有链接记录 |
-| `LOOP.NO_FINDING` | plan 有 `tests` 链接，但没有来自其结果的 Finding |
 | `LOOP.FINDING_UNRESOLVED` | 产出的 Finding 既没连到方法上，也没标为无影响 |
 
-`--force` 跳过生命周期门，但绝不跳过这一道。用 `supports`/`contradicts` 把 Finding
-连上，或用 `raised-in` 指向 Decision/Question/Risk，或在这次 run 对方法什么都没说明时
-用 `finding no-consequence --reason` 标出来。用户请求但没有 tests 的 plan 可以不写
-Finding 就关闭，只会得到 WARN 提醒 `LOOP.USER_PLAN_REMINDER`。被拒绝的关闭可能已经
+没有 Finding 的 plan 可以直接关闭。`--force` 跳过生命周期门，但绝不跳过这两道。已产出的
+Finding 用 `supports`/`contradicts` 连上，或用 `raised-in` 指向 Decision/Question/Risk，
+或用 `finding no-consequence --reason` 标为无影响。对用户请求但没有 tests 的 plan，
+未收束的 Finding 不会阻止关闭，只会给出 WARN 提醒 `LOOP.USER_PLAN_REMINDER`。被拒绝的关闭可能已经
 写了 review mark，错误会在 `details.reviewMarksWritten` 里说明。
 
 ## 读状态、找工作
