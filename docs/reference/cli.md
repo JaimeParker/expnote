@@ -981,7 +981,7 @@ Runs DOCs, and an `INDEX.md`. `--include-evidence` adds EV notes;
 | `expnote backup doctor\|status\|list [--json]` | probe the server; compare this machine with the remote; list snapshots |
 | `expnote backup push [--no-assets --force --apply --json]` | publish this machine's state as the next revision (preview by default, exit `4`) |
 | `expnote backup pull [--rev N --force --apply --json]` | restore a revision here (preview by default, exit `4`) |
-| `expnote backup prune --keep N [--apply --json]` | delete older snapshots and unreferenced figures (preview by default, exit `4`) |
+| `expnote backup prune [--keep N --apply --json]` | delete older snapshots and unreferenced figures; keeps 3 unless Settings says otherwise (preview by default, exit `4`) |
 
 One machine works at a time: **push** when you finish, **pull** on the next
 machine. The remote `manifest.json` carries a revision counter written with
@@ -991,11 +991,13 @@ refused unless `--allow-insecure-http` opts in (credentials then travel in clear
 text; meant for a loopback test server or a trusted LAN). Redirects are never
 followed.
 
-The password is never stored in a file, printed, logged, audited or bundled. It
-is read from `EXPNOTE_WEBDAV_PASSWORD`, then `~/.netrc`, then the optional
+The password is never printed, logged, audited or bundled. It is read from
+`EXPNOTE_WEBDAV_PASSWORD`, then `webdav.key` in the config home (mode `0600`, written
+only by *Settings > Backup* and used only for that host and account), then `~/.netrc`,
+then the optional
 `keyring` package (service `expnote-webdav`, user `USER@host`);
-`backup remote show` names only the source (`env`, `netrc`, `keyring`, `none`).
-`backup.toml` holds the URL, user name, prefix, `device_id` and timeout; a
+`backup remote show` names only the source (`env`, `file`, `netrc`, `keyring`, `none`).
+`backup.toml` holds the URL, user name, prefix, `device_id`, timeout and schedule; a
 corrupt file is `CONFIG_INVALID`, never an empty configuration.
 
 For Nutstore (坚果云), make an app password in its account settings (*Security
@@ -1017,6 +1019,13 @@ expnote backup doctor
 `--apply` of `push`, `pull` and `prune` is the user's act: it runs only in an
 interactive terminal with the word (`push`, `pull`, `prune`) typed back, else
 `USER_ONLY` (exit `5`). Agents run the dry runs and the read-only commands.
+
+A running `expnote web` can upload by itself, once a day unless changed: the user turns
+this on in *Settings > Backup*, for one remote and account (`backup remote set` with
+another one turns it off). It is a `push` without `--force`, skipped when nothing
+changed, and never a `pull`. Its last outcome is in `backup-auto.json` in the data
+home. Every `push`, by hand or not, then removes the snapshots older than the newest 3
+(`keep` in Settings); if that fails, the push stands and `PRUNE_FAILED` says why.
 
 A snapshot is a strict whitelist: per project `annotations.sqlite`,
 `decisions.sqlite`, `todos.sqlite` (each a consistent `Connection.backup()` copy

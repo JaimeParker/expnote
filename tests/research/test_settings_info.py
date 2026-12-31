@@ -8,7 +8,7 @@ from test_gui import make_client, world  # noqa: F401 - fixture
 from expnote.workspace import config_home, data_home
 
 URL = "/api/research/settings-info"
-TOP = {"about", "agents", "backup", "home", "project", "semantic", "sources", "storage"}
+TOP = {"about", "agents", "home", "project", "semantic", "sources", "storage"}
 KEY = "sk-settings-secret-123456"
 PASSWORD = "webdav-password-654321"
 USERNAME = "webdav-user-alice"
@@ -52,7 +52,6 @@ def test_shape_values_and_the_command_that_changes_each(world):  # noqa: F811
     }  # fmt: skip
     assert set(rows(data["semantic"])) >= {"enabled", "provider", "model", "keyPresent"}
     assert rows(data["semantic"])["keyPresent"]["value"] is False
-    assert rows(data["backup"])["url"]["value"] is None
     about = rows(data["about"])
     assert about["configHome"]["value"] == str(config_home())
     assert about["dataHome"]["value"] == str(data_home())
@@ -113,9 +112,13 @@ def test_no_secret_is_ever_returned(world, monkeypatch):  # noqa: F811
     data = response.json()["data"]
     assert rows(data["semantic"])["keyPresent"]["value"] is True
     assert rows(data["semantic"])["enabled"]["value"] is True
-    assert rows(data["backup"])["url"]["value"] == "https://dav.example.org/x/"
     for secret in (KEY, PASSWORD, USERNAME, "semantic.key"):
         assert secret not in response.text, secret
+    # Settings > Backup names the account, and only where the password comes from.
+    shown = local_client().get("/api/research/backup")
+    assert shown.json()["data"]["url"] == "https://dav.example.org/x/"
+    assert shown.json()["data"]["passwordSource"] == "env"
+    assert PASSWORD not in shown.text
 
     # A hand-edited URL that carries credentials is refused, not echoed.
     (config_home() / "backup.toml").write_text(
@@ -123,9 +126,8 @@ def test_no_secret_is_ever_returned(world, monkeypatch):  # noqa: F811
         f'url = "https://{USERNAME}:{PASSWORD}@dav.example.org/x/"\n',
         encoding="utf-8",
     )
-    broken = local_client().get(URL, params={"project": "mockid"})
-    assert broken.status_code == 200
-    assert broken.json()["data"]["backup"]["error"] == "CONFIG_INVALID"
+    broken = local_client().get("/api/research/backup")
+    assert broken.json()["error"]["code"] == "CONFIG_INVALID"
     assert PASSWORD not in broken.text and USERNAME not in broken.text
 
 

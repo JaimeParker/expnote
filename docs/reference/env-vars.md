@@ -43,7 +43,7 @@ user's words.
 
 | Variable | Effect |
 |---|---|
-| `EXPNOTE_WEBDAV_PASSWORD` | the WebDAV password for `expnote backup`; read in memory only, never written, printed or audited (then `~/.netrc`, then the optional keyring) |
+| `EXPNOTE_WEBDAV_PASSWORD` | the WebDAV password for `expnote backup`; read in memory only, never written, printed or audited. It goes before the password saved in Settings, `~/.netrc` and the optional keyring |
 
 ## The browser
 

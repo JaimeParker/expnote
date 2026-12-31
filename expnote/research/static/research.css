@@ -337,11 +337,22 @@ a.plan-tag:hover { text-decoration: none; color: var(--lane, var(--accent)); }
 .settings-change { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-top: .2rem; }
 .settings-change code { overflow-wrap: anywhere; }
 .settings-reset { margin-top: 1rem; }
+.backup-form { max-width: 34rem; margin-top: 1rem; }
+.backup-field { display: grid; grid-template-columns: 9rem minmax(0, 1fr); align-items: center; gap: .25rem .75rem; margin-bottom: .6rem; }
+.backup-field input, .backup-field select { width: 100%; min-width: 0; font: inherit; color: var(--ink); background: var(--ground); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: .3rem .45rem; }
+.backup-field input[type="number"], .backup-field select { width: auto; justify-self: start; }
+.backup-password-note { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; }
+.backup-password-note .settings-note { margin: 0; }
+.backup-check { display: flex; align-items: center; gap: .5rem; margin: 1rem 0 .6rem; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.backup-status { margin-top: .8rem; }
+.backup-status p { margin: .2rem 0; overflow-wrap: anywhere; }
 @media (max-width: 759.98px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); }
   .settings-nav { display: none; }
   .settings-picker { display: block; max-width: none; }
-  .appearance-field, .settings-row { grid-template-columns: minmax(0, 1fr); }
+  .appearance-field, .settings-row, .backup-field { grid-template-columns: minmax(0, 1fr); }
+  .backup-password-note { grid-column: 1; }
   .appearance-field output { text-align: left; }
 }
 .appearance-field {

@@ -120,6 +120,8 @@ EXCLUDED_NAMES = frozenset(
         "backup.toml",
         "projects.toml",
         "backup-state.json",
+        "backup-auto.json",
+        "webdav.key",
         "web-servers.json",
         "external-roots.json",
         "run-media.json",
@@ -1559,7 +1561,15 @@ def _history_entry(manifest: dict) -> dict:
         "bundlePath", "bundleSha256", "bundleBytes", "assetsIncluded",
         "projects", "workspaces",
     )  # fmt: skip
-    return {k: manifest.get(k) for k in keys}
+    entry = {k: manifest.get(k) for k in keys}
+    # The packs it needs, so that a later clean-up need not download it to know.
+    names = {
+        backup_packs.name_of(info["path"].rsplit("/", 1)[-1])
+        for info in (manifest.get("blobs") or {}).values()
+    }
+    if None not in names:
+        entry["packs"] = sorted(names)
+    return entry
 
 
 def _all_snapshots(manifest: dict) -> list[dict]:
@@ -1781,9 +1791,17 @@ def _guard_remote(remote: dict | None, state: dict | None, force: bool) -> None:
 
 
 def push(
-    *, apply: bool, no_assets: bool, force: bool, confirm_command: str | None
+    *,
+    apply: bool,
+    no_assets: bool,
+    force: bool,
+    confirm_command: str | None,
+    actor: str | None = None,
+    only_if_changed: bool = False,
 ) -> CommandResult:
-    if apply:
+    """`actor` names who asked when it was not the command line: the Settings page
+    (`gui`) or the schedule the user turned on there (`auto`)."""
+    if apply and actor is None:
         require_user("push")
     config, client = connect()
     state = load_state(config)
@@ -1797,6 +1815,11 @@ def push(
             create_locks=apply,
             unresolved=_unresolved(state),
         )
+        if only_if_changed and remote is not None and not _is_dirty(col, state):
+            return CommandResult(
+                {"applied": False, "unchanged": True, "revision": remote["revision"]},
+                warnings=col.warnings,
+            )
         referenced = [] if no_assets else sorted(col.blob_sources)
         for sha in referenced:
             if col.blob_sizes[sha] > webdav.MAX_BLOB_BYTES:
@@ -1854,6 +1877,7 @@ def push(
                 "fingerprint": col.fingerprint,
             },
             "forced": bool(force and (remote is not None)),
+            "keep": config.keep,
         }
         if not apply:
             data.update(dryRun=True, applied=False, confirmCommand=confirm_command)
@@ -1980,8 +2004,21 @@ def push(
                 "assetsIncluded": not no_assets,
                 "blobsUploaded": len(missing),
                 "forced": data["forced"],
+                **({"actor": actor} if actor else {}),
             },
         )
+        try:  # the push stands, whatever becomes of the older snapshots
+            pruned = _prune(config, client, config.keep, quick=True, actor=actor)
+            warnings += pruned.warnings
+            data["deletedSnapshots"] = pruned.data["deletedSnapshots"]
+        except ResearchError as error:
+            warnings.append(
+                {
+                    "code": "PRUNE_FAILED",
+                    "message": "the push is complete, but older snapshots were not "
+                    f"removed: {error.message}",
+                }
+            )
         data.update(dryRun=False, applied=True, bundleBytes=bundle_bytes)
         return CommandResult(data, warnings=warnings)
 
@@ -3303,13 +3340,65 @@ def _prune_view(keep: int, apply: bool, confirm_command: str | None, **fields) -
     return data
 
 
-def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResult:
-    if keep < 1:
+def _known_blobs(
+    client: WebDavClient, retained: list[dict], head: dict, listed: dict, stage: Path
+) -> set[str]:
+    """As `_referenced_blobs`, without downloading a snapshot whose packs are on
+    record: that each is there in full size is enough to go on."""
+    packs = head.get("packs") or {}
+    referenced: set[str] = set(head.get("blobs") or {})
+    unknown = []
+    for entry in retained:
+        size = listed.get(entry["bundlePath"].rsplit("/", 1)[-1], -1)
+        if size is not None and size != entry.get("bundleBytes"):
+            raise _corrupt(
+                f"snapshot {entry['snapshotId']} is missing or incomplete on the "
+                "remote; nothing was pruned"
+            )
+        needs = entry.get("packs")
+        if isinstance(needs, list) and all(
+            isinstance(n, str) and n in packs for n in needs
+        ):
+            referenced.update(sha for n in needs for sha in packs[n]["blobs"])
+        else:
+            unknown.append(entry)
+    if unknown:
+        referenced |= _referenced_blobs(client, unknown, head, stage)
+    return referenced
+
+
+def prune(
+    *, keep: int | None, apply: bool, confirm_command: str | None
+) -> CommandResult:
+    if keep is not None and keep < 1:
         raise ResearchError("USAGE_BAD_VALUE", "--keep must be at least 1", exit_code=2)
     if apply:
         require_user("prune")
     config, client = connect()
+    return _prune(
+        config,
+        client,
+        keep or config.keep,
+        apply=apply,
+        confirm_command=confirm_command,
+    )
+
+
+def _prune(
+    config: BackupConfig,
+    client: WebDavClient,
+    keep: int,
+    *,
+    apply: bool = True,
+    confirm_command: str | None = None,
+    quick: bool = False,
+    actor: str | None = None,
+) -> CommandResult:
+    """`quick` is the clean-up after each push: it does nothing while there is no
+    snapshot to drop, and does not download the ones it keeps."""
     remote, etag = fetch_manifest(client)
+    if quick and (remote is None or len(_all_snapshots(remote)) <= keep):
+        return CommandResult(_prune_view(keep, True, None))
     if remote is None:  # nothing to prune: the same shape as any other result
         data = _prune_view(keep, apply, confirm_command)
         if apply:
@@ -3319,9 +3408,14 @@ def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResu
     retained = snapshots[-keep:]
     dropped = snapshots[:-keep]
     keep_names = {str(e["bundlePath"]).rsplit("/", 1)[-1] for e in retained}
+    present = {
+        r["path"].rsplit("/", 1)[-1]: r["bytes"] for r in _listing(client, "snapshots")
+    }
     with tempfile.TemporaryDirectory(prefix="expnote-backup-") as tmp:
-        referenced = _referenced_blobs(client, retained, remote, Path(tmp))
-    present = [r["path"].rsplit("/", 1)[-1] for r in _listing(client, "snapshots")]
+        if quick:
+            referenced = _known_blobs(client, retained, remote, present, Path(tmp))
+        else:
+            referenced = _referenced_blobs(client, retained, remote, Path(tmp))
     delete_snaps = sorted(n for n in present if n not in keep_names)
     packs = dict(remote.get("packs") or {})
     _, listed = backup_packs.present(client, {})
@@ -3407,6 +3501,7 @@ def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResu
             "remote": config.remote_id,
             "snapshotsDeleted": len(delete_snaps),
             "blobsDeleted": len(deleted_blobs),
+            **({"actor": actor} if actor else {}),
         },
     )
     data.update(deletedSnapshots=delete_snaps, deletedBlobs=deleted_blobs)

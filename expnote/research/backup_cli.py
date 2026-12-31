@@ -15,12 +15,12 @@ backup_app = typer.Typer(
     "when done, pull on the next machine. push, pull and prune --apply are the "
     "user's: they run only in an interactive terminal with a typed "
     "confirmation; the default is a dry run (exit 4).",
-    epilog="The password never goes in a file: set EXPNOTE_WEBDAV_PASSWORD, a "
-    "~/.netrc entry, or (optional) the keyring.",
+    epilog="The password is not an option here: save it in Settings > Backup, set "
+    "EXPNOTE_WEBDAV_PASSWORD, or use ~/.netrc or (optional) the keyring.",
 )
 remote_app = typer.Typer(
     help="The WebDAV remote: set, show, test. The password is read from "
-    "EXPNOTE_WEBDAV_PASSWORD, ~/.netrc or the keyring, never stored."
+    "EXPNOTE_WEBDAV_PASSWORD, the one saved in Settings, ~/.netrc or the keyring."
 )
 backup_app.add_typer(remote_app, name="remote")
 
@@ -56,6 +56,9 @@ def _render_remote(data: dict) -> str:
             ("timeoutSeconds", "timeout (s)"),
             ("deviceId", "device id"),
             ("credentialSource", "password from"),
+            ("auto", "automatic upload"),
+            ("everyHours", "every (hours)"),
+            ("keep", "snapshots kept"),
             ("tls", "tls"),
         ],
     )
@@ -256,6 +259,11 @@ def _render_push(data: dict) -> str:
     lines += _dry_run_tail(data)
     if data.get("applied"):
         lines.append(f"pushed revision {data['revision']}")
+    if data.get("deletedSnapshots"):
+        lines.append(
+            f"removed {len(data['deletedSnapshots'])} older snapshot(s); the newest "
+            f"{data['keep']} stay"
+        )
     return "\n".join(lines)
 
 
@@ -360,11 +368,13 @@ def _render_prune(data: dict) -> str:
 @backup_app.command("prune")
 def prune_command(
     keep: Annotated[
-        int,
+        int | None,
         typer.Option(
-            "--keep", help="How many of the newest snapshots to keep (at least 1)."
+            "--keep",
+            help="How many of the newest snapshots to keep (at least 1; default: the "
+            "number set in Settings, 3 unless changed).",
         ),
-    ],
+    ] = None,
     apply: ApplyOption = False,
     as_json: JsonOption = False,
 ) -> None:

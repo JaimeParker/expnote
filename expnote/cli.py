@@ -5938,9 +5938,13 @@ def web(
     # A shared lock for as long as the server runs: `expnote backup pull` probes
     # it (LOCK_EX | LOCK_NB) and refuses while any foreground server holds it.
     web_lock = _hold_web_lock()
+    from expnote.research import backup_auto
+
+    schedule = backup_auto.start_schedule()
     try:
         uvicorn.run(app_obj, host=host, port=port, log_level="info")
     finally:
+        schedule.set()
         web_lock.close()
 
 

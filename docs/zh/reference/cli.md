@@ -833,7 +833,7 @@ Runs DOC，以及 `INDEX.md`。`--include-evidence` 加入 EV 笔记；
 | `expnote backup doctor\|status\|list [--json]` | 探测服务器；比较本机与远端；列出快照 |
 | `expnote backup push [--no-assets --force --apply --json]` | 把本机状态发布为下一个修订（默认预览，退出码 `4`） |
 | `expnote backup pull [--rev N --force --apply --json]` | 在本机还原某个修订（默认预览，退出码 `4`） |
-| `expnote backup prune --keep N [--apply --json]` | 删除更旧的快照和无引用的图（默认预览，退出码 `4`） |
+| `expnote backup prune [--keep N --apply --json]` | 删除更旧的快照和无引用的图；默认保留 3 份，可在设置页修改（默认预览，退出码 `4`） |
 
 同一时间只有一台机器在工作：做完 **push**，下一台机器 **pull**。远端
 `manifest.json` 带一个用 `If-Match` 写入的修订号；本机最后同步的修订与远端不一致时
@@ -841,10 +841,11 @@ Runs DOC，以及 `INDEX.md`。`--include-evidence` 加入 EV 笔记；
 用 `--allow-insecure-http` 明确同意，否则一律拒绝（凭据将以明文传输，仅用于回环测试
 服务器或可信局域网）。从不跟随重定向。
 
-密码从不写入文件、输出、日志、审计或备份包。它依次取自 `EXPNOTE_WEBDAV_PASSWORD`、
+密码从不写入输出、日志、审计或备份包。它依次取自 `EXPNOTE_WEBDAV_PASSWORD`、
+配置目录的 `webdav.key`（权限 `0600`，只由*设置 > 备份*写入，只用于对应的主机和账号）、
 `~/.netrc`、可选的 `keyring` 包（服务 `expnote-webdav`，用户 `USER@host`）；
-`backup remote show` 只说明来源（`env`、`netrc`、`keyring`、`none`）。`backup.toml`
-只含 URL、用户名、前缀、`device_id` 和超时；文件损坏是 `CONFIG_INVALID`，绝不当作空配置。
+`backup remote show` 只说明来源（`env`、`file`、`netrc`、`keyring`、`none`）。`backup.toml`
+只含 URL、用户名、前缀、`device_id`、超时和自动上传设置；文件损坏是 `CONFIG_INVALID`，绝不当作空配置。
 
 使用坚果云时，先在网页的“账户信息 → 安全选项 → 第三方应用管理”里生成一个应用密码，
 再建一个文件夹，用它的名字作前缀。账号和应用密码写在 `~/.netrc`（权限 `0600`）里，
@@ -864,6 +865,12 @@ expnote backup doctor
 `push`、`pull`、`prune` 的 `--apply` 是用户的动作：只在交互终端里、并把对应词
 （`push`、`pull`、`prune`）输回去才会执行，否则 `USER_ONLY`（退出码 `5`）。agent
 只运行预演和只读命令。
+
+运行中的 `expnote web` 可以自动上传，默认每天一次：由用户在*设置 > 备份*里开启，只对当时的
+远端和账号有效（用 `backup remote set` 换成别的会将其关闭）。它等于不带 `--force` 的
+`push`，没有改动时跳过，并且从不 `pull`。最近一次的结果在数据目录的 `backup-auto.json`。
+无论手动还是自动，每次 `push` 之后都会删除最近 3 份（设置页的“保留快照数”）以外的快照；
+删除失败时上传仍然有效，`PRUNE_FAILED` 会说明原因。
 
 快照是严格白名单：每个项目的 `annotations.sqlite`、`decisions.sqlite`、
 `todos.sqlite`（均为写锁下取得的一致 `Connection.backup()` 副本，已做完整性检查，

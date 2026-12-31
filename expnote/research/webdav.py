@@ -1,10 +1,10 @@
 """A stdlib-only WebDAV client and the non-secret backup configuration.
 
 `config_home()/backup.toml` names the remote (URL, user name, prefix) and this
-machine's `device_id`. It never holds a password: the password is resolved in
-memory from `EXPNOTE_WEBDAV_PASSWORD`, then `~/.netrc`, then (when installed)
-the optional `keyring` package, and is never written to disk, to a log, to
-`--json`, to an audit event or to a bundle. A corrupt `backup.toml` is
+machine's `device_id`. It never holds a password: that comes from
+`EXPNOTE_WEBDAV_PASSWORD`, then `webdav.key` (mode 0600: the one saved in Settings),
+then `~/.netrc`, then (when installed) the optional `keyring` package, and never goes
+to a log, to `--json`, to an audit event or to a bundle. A corrupt `backup.toml` is
 `CONFIG_INVALID`, never an empty configuration: the next save would overwrite it.
 
 The client uses `http.client` only. It refuses HTTP redirects (a redirect could
@@ -47,6 +47,9 @@ KEYRING_SERVICE = "expnote-webdav"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 FORBIDDEN_KEYS = frozenset({"password", "passwd", "secret", "token", "apikey"})
 DEFAULT_TIMEOUT = 30
+DEFAULT_EVERY_HOURS, MAX_EVERY_HOURS = 24, 720
+DEFAULT_KEEP, MAX_KEEP = 3, 100
+PASSWORD_FILE = "webdav.key"
 # Streaming ceilings: a response beyond them is refused, never buffered.
 MAX_XML_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
@@ -97,6 +100,10 @@ class BackupConfig:
     prefix: str = ""
     allow_insecure_http: bool = False
     timeout_seconds: int = DEFAULT_TIMEOUT
+    # The web server's own uploads (`backup_auto`); off until the user turns them on.
+    auto: bool = False
+    every_hours: int = DEFAULT_EVERY_HOURS
+    keep: int = DEFAULT_KEEP
 
     @property
     def host(self) -> str:
@@ -115,6 +122,9 @@ class BackupConfig:
             "allowInsecureHttp": self.allow_insecure_http,
             "timeoutSeconds": self.timeout_seconds,
             "deviceId": self.device_id,
+            "auto": self.auto,
+            "everyHours": self.every_hours,
+            "keep": self.keep,
         }
 
 
@@ -276,6 +286,7 @@ def load_config(*, required: bool = True) -> BackupConfig | None:
         raise _invalid_file(
             f"{CONFIG_FILE} holds a secret key; passwords never belong in it"
         )
+    schedule = data.get("auto", {})
     allow = remote.get("allow_insecure_http", False)
     timeout = remote.get("timeout_seconds", DEFAULT_TIMEOUT)
     username = remote.get("username", "")
@@ -287,6 +298,10 @@ def load_config(*, required: bool = True) -> BackupConfig | None:
         or not isinstance(username, str)
         or not isinstance(prefix, str)
         or not isinstance(remote.get("url"), str)
+        or not isinstance(schedule, dict)
+        or not isinstance(schedule.get("enabled", False), bool)
+        or not _whole(schedule.get("every_hours", 1), MAX_EVERY_HOURS)
+        or not _whole(schedule.get("keep", 1), MAX_KEEP)
     ):
         raise _invalid_file(f"{CONFIG_FILE} holds a value of the wrong type")
     try:
@@ -294,7 +309,21 @@ def load_config(*, required: bool = True) -> BackupConfig | None:
         prefix = validate_prefix(prefix)
     except ValueError as error:
         raise _invalid_file(f"{CONFIG_FILE}: {error}") from None
-    return BackupConfig(data["device_id"], url, username, prefix, allow, timeout)
+    return BackupConfig(
+        data["device_id"],
+        url,
+        username,
+        prefix,
+        allow,
+        timeout,
+        schedule.get("enabled", False),
+        schedule.get("every_hours", DEFAULT_EVERY_HOURS),
+        schedule.get("keep", DEFAULT_KEEP),
+    )
+
+
+def _whole(value: object, most: int) -> bool:
+    return type(value) is int and 1 <= value <= most
 
 
 def _toml_string(value: str) -> str:
@@ -308,8 +337,14 @@ def save_config(
     prefix: str = "",
     allow_insecure_http: bool = False,
     timeout_seconds: int = DEFAULT_TIMEOUT,
+    auto: bool | None = None,
+    every_hours: int | None = None,
+    keep: int | None = None,
 ) -> BackupConfig:
     """Validate and write `backup.toml` atomically with mode 0600.
+
+    What is None stays as it is. Automatic uploads are the user's choice for one
+    remote and account: another one switches them off unless `auto` says so.
 
     An existing but corrupt file raises (it is never overwritten); the device id
     of a valid one is kept, a new one is generated once.
@@ -327,33 +362,25 @@ def save_config(
     config_home().mkdir(parents=True, exist_ok=True)
     with open(config_home() / CONFIG_LOCK, "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        existing = load_config(required=False)
-        return _write_config(
-            existing,
+        old = load_config(required=False)
+        hours = old.every_hours if old else DEFAULT_EVERY_HOURS
+        config = BackupConfig(
+            old.device_id if old else str(uuid.uuid4()),
             clean_url,
             username,
             clean_prefix,
             allow_insecure_http,
             int(timeout_seconds),
+            every_hours=every_hours or hours,
+            keep=keep or (old.keep if old else DEFAULT_KEEP),
         )
+        same = old and (old.remote_id, old.username) == (config.remote_id, username)
+        if auto is None:
+            auto = bool(same and old.auto)
+        return _write_config(dataclasses.replace(config, auto=auto))
 
 
-def _write_config(
-    existing: BackupConfig | None,
-    clean_url: str,
-    username: str,
-    clean_prefix: str,
-    allow_insecure_http: bool,
-    timeout_seconds: int,
-) -> BackupConfig:
-    config = BackupConfig(
-        existing.device_id if existing else str(uuid.uuid4()),
-        clean_url,
-        username,
-        clean_prefix,
-        allow_insecure_http,
-        timeout_seconds,
-    )
+def _write_config(config: BackupConfig) -> BackupConfig:
     body = "\n".join(
         [
             f"schema_version = {CONFIG_SCHEMA}",
@@ -363,8 +390,13 @@ def _write_config(
             f"url = {_toml_string(config.url)}",
             f"username = {_toml_string(config.username)}",
             f"prefix = {_toml_string(config.prefix)}",
-            f"allow_insecure_http = {'true' if allow_insecure_http else 'false'}",
+            f"allow_insecure_http = {str(config.allow_insecure_http).lower()}",
             f"timeout_seconds = {config.timeout_seconds}",
+            "",
+            "[auto]",
+            f"enabled = {str(config.auto).lower()}",
+            f"every_hours = {config.every_hours}",
+            f"keep = {config.keep}",
             "",
         ]
     )
@@ -396,18 +428,21 @@ def write_private(path: Path, body: bytes) -> None:
 class Credentials:
     username: str
     password: str | None
-    source: str  # "env" | "netrc" | "keyring" | "none"
+    source: str  # "env" | "file" | "netrc" | "keyring" | "none"
 
     def __repr__(self) -> str:  # never show the password
         return f"Credentials(username={self.username!r}, source={self.source!r})"
 
 
 def resolve_credentials(config: BackupConfig) -> Credentials:
-    """The password, in memory only: env, then ~/.netrc, then keyring."""
+    """The password: env, then the one saved in Settings, ~/.netrc, the keyring."""
     username = config.username
     env = os.environ.get(ENV_PASSWORD)
     if env:
         return Credentials(username, env, "env")
+    saved = _saved_password(config)
+    if saved:
+        return saved
     try:
         import netrc
 
@@ -425,6 +460,32 @@ def resolve_credentials(config: BackupConfig) -> Credentials:
     except Exception:  # noqa: BLE001 - absent or unusable keyring
         pass
     return Credentials(username, None, "none")
+
+
+def password_path() -> Path:
+    return config_home() / PASSWORD_FILE
+
+
+def _saved_password(config: BackupConfig) -> Credentials | None:
+    """The saved password, only for the host and account it was given for."""
+    try:
+        data = json.loads(password_path().read_text(encoding="utf-8"))
+        host, user, secret = data["host"], data["username"], data["password"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if host != config.host or config.username not in ("", user) or not secret:
+        return None
+    return Credentials(user, secret, "file")
+
+
+def save_password(config: BackupConfig, password: str | None) -> None:
+    """Keep the password of `config`'s host and account in a file of its own (mode
+    0600), or with None forget the one kept."""
+    if password is None:
+        password_path().unlink(missing_ok=True)
+        return
+    body = {"host": config.host, "username": config.username, "password": password}
+    write_private(password_path(), (json.dumps(body) + "\n").encode("utf-8"))
 
 
 # ---- the client ---------------------------------------------------------------

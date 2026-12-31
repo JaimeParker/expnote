@@ -368,7 +368,9 @@ def test_doc_editing_switches_and_settings_documents():
     assert done.stdout.strip().endswith("ok")
 
 
-@pytest.mark.parametrize("script", ["settings_page.mjs", "writing_rules.mjs"])
+@pytest.mark.parametrize(
+    "script", ["settings_page.mjs", "backup_settings.mjs", "writing_rules.mjs"]
+)
 def test_settings_page_without_a_project_and_the_writing_rules(script):
     done = subprocess.run(
         ["node", "--import", "./register.mjs", script],

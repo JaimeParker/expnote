@@ -715,10 +715,12 @@ check("Overview shows values with the command that changes them", await waitFor(
 check("every section header says where it is stored", ALL.split(",").filter((id) => !["semantic-search", "about"].includes(id))
   .every((id) => sectionOf(id).byClass("settings-stored")[0].textContent.includes("Stored in:")),
   ALL.split(",").map((id) => `${id}=${sectionOf(id).byClass("settings-stored")[0].textContent}`).join(" ; "));
-check("Agents, Sources, Semantic search, Backup and About are read-only rows",
+check("Agents, Sources, Semantic search and About are read-only rows",
   row("agents", "signatures") && row("sources", "mediaRoots") && row("semantic-search", "keyPresent") &&
-  row("backup", "url") && row("about", "version") && row("about", "diagnostics").textContent.includes("expnote doctor") &&
-  ["agents", "sources", "semantic-search", "backup"].every((id) => sectionOf(id).byTag("select").length === 0 && sectionOf(id).byTag("input").length === 0));
+  row("about", "version") && row("about", "diagnostics").textContent.includes("expnote doctor") &&
+  ["agents", "sources", "semantic-search"].every((id) => sectionOf(id).byTag("select").length === 0 && sectionOf(id).byTag("input").length === 0));
+await open("integrations", "backup");
+check("Backup has its form", await waitFor(() => sectionOf("backup").byTag("form").length === 1));
 localStorage.setItem("expnote.research.evView", "\"figures\"");
 localStorage.setItem("expnote.lang", "mixed");
 await open("advanced", "about");

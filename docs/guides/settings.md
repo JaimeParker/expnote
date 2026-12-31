@@ -92,6 +92,27 @@ analysis) and the main documents of a methodology topic. The same page holds the
 rules**: how its documents should be written, in your words. The list starts
 empty; agents get it before they write or revise.
 
+## Backup
+
+*Integrations > Backup* uploads your expnote data to a WebDAV server.
+
+1. Enter the address, the account, the password and a folder. For Nutstore the
+   address is `https://dav.jianguoyun.com/dav/`, the password is an app password
+   (*Security options*, *Third-party apps* on its website), and the folder must exist.
+2. **Save and test** saves the form and tries the connection.
+3. **Back up now** uploads at once; otherwise it happens by itself once a day.
+
+- An upload happens only while `expnote web` runs. If the computer was off when one was
+  due, it follows within minutes of the next start. When nothing changed, nothing is
+  uploaded; a failed one is tried again after an hour.
+- The newest 3 snapshots stay on the server; each upload removes older ones. Both the
+  number and how often can be changed.
+- Nothing is ever downloaded by itself. If another computer uploaded in between, the page
+  says so and uploads nothing. To take a backup back, run `expnote backup pull --apply`.
+- The password is saved in `webdav.key` in the config home, readable only by you, and
+  is not shown again. One from `~/.netrc` works as well.
+- The backup is not encrypted.
+
 ## Read-only settings
 
 The page shows these and does not change them. Each row gives the command or the
@@ -113,8 +134,6 @@ an interactive terminal.
 | Sources | run media roots | `expnote run-media add-root DIR` |
 | Semantic search | enabled, provider, model, key | `semantic.toml` |
 | Semantic search | index | `expnote index semantic build` |
-| Backup | WebDAV remote | `expnote backup remote set https://HOST/PATH/ --username USER` |
-| Backup | last push or pull | `expnote backup push`, `expnote backup pull` |
 | About | active project | `expnote project use ID` |
 | About | active workspace | `expnote workspace use NAME` |
 | About | config and data homes | `EXPNOTE_CONFIG_HOME`, `EXPNOTE_DATA_HOME` |

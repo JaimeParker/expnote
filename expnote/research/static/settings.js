@@ -4,6 +4,7 @@
 // keep their drafts while you move between sections.
 import { wireAppearance } from "/research/appearance.js";
 import { wireAvatarSettings } from "/research/avatar-settings.js";
+import { BACKUP_KEYS, wireBackupSettings } from "/research/backup-settings.js";
 import { wireDocumentSettings } from "/research/documents-settings.js";
 import { LANGUAGES, bind, getLang, onLangChange, setLang, t } from "/research/i18n-research.js";
 import { ROW_IDS, SECTION_DATA, rowsNode, shortPath, viewStateControl } from "/research/settings-info.js";
@@ -37,7 +38,7 @@ const SECTION_META = {
   agents: { scopes: ["project"], keys: rowKeys("agents") },
   sources: { scopes: ["project", "user"], keys: rowKeys("sources") },
   "semantic-search": { scopes: ["user"], keys: rowKeys("semantic-search") },
-  backup: { scopes: ["user"], keys: rowKeys("backup") },
+  backup: { scopes: ["user"], keys: BACKUP_KEYS },
   "custom-css": { scopes: ["user"], keys: ["common.theme.customCss", "common.theme.customEnable"] },
   about: { scopes: ["user", "browser"], keys: [...rowKeys("about"), "common.settings.resetView"] },
 };
@@ -147,6 +148,8 @@ export function wireSettings({ api, post, put, onApply }) {
   });
   const theme = wireThemeEditor({ pane: bodies.appearance, cssPane: bodies["custom-css"], api, post, alert: saveAlert });
   const avatars = wireAvatarSettings({ panel: bodies.avatars });
+
+  const backup = wireBackupSettings({ panel: bodies.backup, api, put, post });
 
   const defaultDocs = h("div", { class: "settings-block" });
   const defaultTemplates = h("div", { class: "settings-block" });
@@ -316,6 +319,7 @@ export function wireSettings({ api, post, put, onApply }) {
     else if (section === "appearance") { appearance.open(); if (!theme.dirty()) theme.open(); }
     else if (section === "custom-css") { if (!theme.dirty()) theme.open(); }
     else if (section === "avatars") avatars.open();
+    else if (section === "backup") { if (!backup.dirty()) backup.open(); }
     else if (section === "defaults") { globalDocuments.open(); globalEditor.open(project); }
     else if (section === "documents" && project) projectDocuments.open(project);
     else if (section === "templates" && project) { writingRules.open(project); projectEditor.open(project); }
@@ -338,6 +342,13 @@ export function wireSettings({ api, post, put, onApply }) {
         discard: () => { projectEditor.reset(); writingRules.reset(); },
       };
     }
+    if (section === "backup") {
+      return {
+        dirty: () => backup.dirty(),
+        canDiscard: () => !backup.dirty() || window.confirm(t("common.settings.discardConfirm")),
+        discard: () => backup.reset(),
+      };
+    }
     const editor = section === "defaults" ? globalEditor : null;
     return editor && { dirty: () => editor.dirty(), canDiscard: () => editor.canDiscard(), discard: () => editor.reset() };
   };
@@ -353,6 +364,7 @@ export function wireSettings({ api, post, put, onApply }) {
   }
 
   function show(section, project, projectName) {
+    if (section !== "backup") backup.reset(); // stops asking how the upload goes
     const changed = !current || current.project !== project;
     if (changed && current) resetProject();
     current = { section, project: project || null, projectName };
@@ -377,12 +389,13 @@ export function wireSettings({ api, post, put, onApply }) {
 
   // Instant settings finish by themselves; only an editor's write holds the page.
   const busy = () => theme.isSaving() || projectEditor.isSaving() || globalEditor.isSaving()
-    || globalDocuments.isSaving() || projectDocuments.isSaving();
+    || globalDocuments.isSaving() || projectDocuments.isSaving() || backup.isSaving();
 
   // Leaving the page drops the drafts (release() asked about them first).
   function leave() {
     resetProject();
     globalDocuments.reset();
+    backup.reset();
     appearance.cancel();
     theme.cancel();
     current = null;

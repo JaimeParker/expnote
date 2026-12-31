@@ -44,6 +44,7 @@ from expnote.research import (
     app_shell,
     appearance,
     attachments,
+    backup_auto,
     doc_capabilities,
     entities,
     plan_ids,
@@ -879,6 +880,35 @@ def build_shell_router(service: ResearchService) -> APIRouter:
     ) -> JSONResponse:
         service.authorize_loopback(request)
         return _ok("settings info", settings_info.read(project))
+
+    # ---- WebDAV backup (Settings > Backup): uploads only, never a restore ---------
+
+    @router.get(f"{api}/backup")
+    @_guarded("backup")
+    def backup_settings(request: Request) -> JSONResponse:
+        service.authorize_loopback(request)
+        return _ok("backup", backup_auto.view())
+
+    @router.put(f"{api}/backup")
+    async def save_backup_settings(request: Request) -> JSONResponse:
+        try:
+            service.authorize_write(request)
+            body = await _json_body(request)
+            return _ok("backup", await run_in_threadpool(backup_auto.save, body))
+        except ResearchError as error:
+            return _failure("backup", error)
+
+    @router.post(f"{api}/backup/test")
+    @_guarded("backup test")
+    def test_backup(request: Request) -> JSONResponse:
+        service.authorize_write(request)
+        return _ok("backup test", backup_auto.test())
+
+    @router.post(f"{api}/backup/run")
+    @_guarded("backup run")
+    def run_backup(request: Request) -> JSONResponse:
+        service.authorize_write(request)
+        return _ok("backup run", backup_auto.start_now())
 
     # ---- avatars (the user's own global store, `user.sqlite`) --------------------
 

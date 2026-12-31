@@ -9,7 +9,6 @@ export const ROW_IDS = {
   agents: ["signatures"],
   sources: ["discussionsRoot", "exportDir", "externalRoots", "mediaRoots"],
   "semantic-search": ["enabled", "provider", "model", "keyPresent", "indexBuilt", "indexChunks", "indexBuiltAt", "indexCompatible"],
-  backup: ["url", "prefix", "lastSyncedAt", "lastSyncedRevision"],
   about: ["version", "configHome", "dataHome", "activeProject", "activeWorkspace", "diagnostics"],
 };
 
@@ -19,7 +18,6 @@ export const SECTION_DATA = {
   agents: "agents",
   sources: "sources",
   "semantic-search": "semantic",
-  backup: "backup",
   about: "about",
 };
 

@@ -77,6 +77,24 @@ Research Web UI 的**设置**按钮打开一个页面。页面按“这是谁的
 的**写作要求**：用你自己的话写下文档应该怎么写。默认为空；agent 写作或修改之前会收到
 它们。
 
+## 备份
+
+*集成 > 备份* 把你的 expnote 数据上传到 WebDAV 服务器。
+
+1. 填写地址、账号、密码和文件夹。坚果云的地址是 `https://dav.jianguoyun.com/dav/`，
+   密码是应用密码（在其网页的“安全选项 → 第三方应用管理”生成），文件夹需要事先建好。
+2. **保存并测试** 保存表单并尝试连接。
+3. **立即备份** 马上上传一次；平时每天自动上传一次。
+
+- 只有 `expnote web` 运行时才会上传。到时间时电脑没开，下次启动后几分钟内补上。
+  没有改动就不上传；失败后一小时再试。
+- 服务器上保留最近 3 份快照，每次上传后删除更旧的。份数和频率都可以改。
+- 从不自动下载。如果期间另一台电脑上传过，页面会说明，并且不上传。要取回备份，运行
+  `expnote backup pull --apply`。
+- 密码保存在配置目录的 `webdav.key` 中，只有你能读，之后不再显示。`~/.netrc` 里的密码
+  也可以用。
+- 备份不加密。
+
 ## 只读设置
 
 页面显示这些值，但不修改它们。每一行给出修改用的命令或文件；有些命令是用户本人
@@ -97,8 +115,6 @@ Research Web UI 的**设置**按钮打开一个页面。页面按“这是谁的
 | 来源 | 运行媒体根目录 | `expnote run-media add-root DIR` |
 | 语义搜索 | 是否启用、提供方、模型、密钥 | `semantic.toml` |
 | 语义搜索 | 索引 | `expnote index semantic build` |
-| 备份 | WebDAV 远端 | `expnote backup remote set https://HOST/PATH/ --username USER` |
-| 备份 | 上次推送或拉取 | `expnote backup push`、`expnote backup pull` |
 | 关于 | 当前项目 | `expnote project use ID` |
 | 关于 | 当前工作区 | `expnote workspace use NAME` |
 | 关于 | 配置目录和数据目录 | `EXPNOTE_CONFIG_HOME`、`EXPNOTE_DATA_HOME` |

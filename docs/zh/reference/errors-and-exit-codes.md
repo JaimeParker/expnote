@@ -180,6 +180,7 @@
 | `REVISION_UNUSABLE` | `doc write-revisions` 输出中的一条 |
 | `DISCUSS_ROOT_UNSET` | 有文档属于 expnote 之外的讨论文件夹，而本机没有设置它：`expnote methodology root --project ID --set DIR --apply` |
 | `BACKUP_PACK_LOST` | 备份远端少了若干个图和文档的包；push 会重发本机仍有的内容 |
+| `PRUNE_FAILED` | 备份已上传成功，但没能删除更旧的快照；下次 push 会再试 |
 | `DISCUSS_EXTERNAL_EDIT` | 文档的文件与 expnote 上次写出的内容不同 |
 | `ROUND_MODE_SWITCHED` | 一次 `publish` 把打开的终端轮次切换成了文档轮次 |
 | `EMPTY_USER_COMMENT` | 一个 `by user:` 标记后面没有文本 |

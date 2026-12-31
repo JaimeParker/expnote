@@ -18,7 +18,8 @@ const api = async (path) => {
   calls.push(path);
   if (path === '/layout') return {data: {settings: {}, defaults: {}}};
   if (path === '/theme') throw new Error('not needed here');
-  if (path === '/settings-info') return {data: {project: null, agents: null, sources: {rows: [{id: 'mediaRoots', value: [], change: {command: 'expnote run-media add-root <dir>'}}]}, semantic: {rows: []}, backup: {rows: [], error: 'CONFIG_INVALID'}, about: {rows: []}, storage: {}}};
+  if (path === '/settings-info') return {data: {project: null, agents: null, sources: {rows: [{id: 'mediaRoots', value: [], change: {command: 'expnote run-media add-root <dir>'}}]}, semantic: {rows: []}, about: {rows: []}, storage: {}}};
+  if (path === '/backup') throw Object.assign(new Error('backup.toml is not valid TOML'), {code: 'CONFIG_INVALID'});
   return {data: {kinds: []}};
 };
 const settings = wireSettings({api, post: api, put: api, onApply() {}});
@@ -35,6 +36,8 @@ assert.ok(section('documents').textContent.includes('Open a project to see its s
 assert.ok(!calls.some(path => path.startsWith('/projects/')), 'nothing is asked of a project');
 for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0));
 assert.ok(section('sources').textContent.includes('expnote run-media add-root'), 'user-wide roots still show');
+assert.equal(view.navigate({parts: ['settings', 'integrations', 'backup'], project: null}), true);
+for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0));
 assert.ok(section('backup').textContent.includes('CONFIG_INVALID'), 'an unreadable config is named by its code');
 assert.equal(view.navigate({parts: ['settings', 'advanced', 'about'], project: null}), true);
 assert.equal(nav.byTag('a').filter(a => a.getAttribute('aria-current') === 'page')[0].getAttribute('data-section'), 'about');

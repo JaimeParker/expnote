@@ -3,8 +3,8 @@
 Every row is `{id, value, change}`, where `change` names the CLI command or the
 file that changes the value. Values come from the functions the rest of expnote
 reads them with. Nothing is written, and no secret is returned: an API key is
-only "present or not", a remote URL is the validated one (no credentials), and
-a configuration that cannot be read is named by its error code, never quoted.
+only "present or not", and a configuration that cannot be read is named by its error
+code, never quoted. The backup section is not here: that page saves (`backup_auto`).
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from pathlib import Path
 from expnote import __version__, user_store
 from expnote.research import (
     appearance,
-    backup,
     doc_capabilities,
     external_roots,
     semantic,
@@ -211,28 +210,6 @@ def _semantic(entry) -> dict:
     return {"rows": rows}
 
 
-def _backup() -> dict:
-    command = "expnote backup remote set https://HOST/PATH/ --username USER"
-    try:
-        config = webdav.load_config(required=False)
-        state = backup.load_state(config) if config else None
-    except ResearchError as error:
-        return _failed(error)
-    state = state or {}
-    return {
-        "rows": [
-            _row("url", config.url if config else None, command=command),
-            _row(
-                "prefix", (config.prefix or None) if config else None, command=command
-            ),
-            _row("lastSyncedAt", state.get("lastSyncedAt"),
-                 command="expnote backup push"),
-            _row("lastSyncedRevision", state.get("lastSyncedRevision"),
-                 command="expnote backup pull"),
-        ]  # fmt: skip
-    }
-
-
 def _about(registry) -> dict:
     active = next((row["name"] for row in list_workspaces() if row["active"]), None)
     return {
@@ -267,7 +244,7 @@ def _storage(entry, context) -> dict[str, list[str]]:
             str(config / templates.GLOBAL_DIR),
         ],
         "semantic-search": [str(semantic.config_path())],
-        "backup": [str(webdav.config_path())],
+        "backup": [str(webdav.config_path()), str(webdav.password_path())],
         "custom-css": [str(config / themes.CUSTOM_CSS_FILE), theme],
         "sources": [str(external_roots.roots_path()), str(media_roots_path())],
     }
@@ -303,7 +280,6 @@ def read(project_id: str | None = None) -> dict:
     return {
         "about": _about(registry),
         "agents": agents,
-        "backup": _backup(),
         "home": str(Path.home()),
         "project": project,
         "semantic": _semantic(entry),

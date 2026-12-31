@@ -182,6 +182,7 @@ Warnings in this area never undo a committed act:
 | `REVISION_UNUSABLE` | an entry in `doc write-revisions` output |
 | `DISCUSS_ROOT_UNSET` | documents belong to a discussions folder outside expnote that is not set on this machine: `expnote methodology root --project ID --set DIR --apply` |
 | `BACKUP_PACK_LOST` | packs of figures and documents are gone from the backup remote; the push sends again what this machine has |
+| `PRUNE_FAILED` | a backup push is complete, but the older snapshots could not be removed; the next push tries again |
 | `DISCUSS_EXTERNAL_EDIT` | a document's file differs from what expnote last wrote |
 | `ROUND_MODE_SWITCHED` | a `publish` switched an open terminal round to documents |
 | `EMPTY_USER_COMMENT` | a `by user:` marker carried no text |

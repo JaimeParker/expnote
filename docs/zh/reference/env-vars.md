@@ -39,7 +39,7 @@ EXPNOTE_CONFIG_HOME=/tmp/scratch/config EXPNOTE_DATA_HOME=/tmp/scratch/data expn
 
 | 变量 | 作用 |
 |---|---|
-| `EXPNOTE_WEBDAV_PASSWORD` | `expnote backup` 使用的 WebDAV 密码；只在内存中读取，从不写入、输出或审计（其次是 `~/.netrc`，再其次是可选的 keyring） |
+| `EXPNOTE_WEBDAV_PASSWORD` | `expnote backup` 使用的 WebDAV 密码；只在内存中读取，从不写入、输出或审计。它优先于设置页里保存的密码、`~/.netrc` 和可选的 keyring |
 
 ## 浏览器
 
