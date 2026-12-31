@@ -72,7 +72,7 @@ def file_path(resolved, key: str) -> Path:
                 "STORAGE_PATH",
                 f"{key} names the external discussions root, which is not set",
                 exit_code=5,
-                remediation="expnote discuss root --set <dir> --apply",
+                remediation="expnote methodology root --set <dir> --apply",
             )
         path = root / key.removeprefix("@discuss/")
         if not path.resolve().is_relative_to(root.resolve()):

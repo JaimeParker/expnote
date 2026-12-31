@@ -57,7 +57,10 @@ ANALYSIS = (
 class FakeDav:
     """A tiny WebDAV store. `faults` maps `METHOD` or `METHOD /path` to a list
     of statuses to answer with (popped one per request); `flags` toggles
-    misbehaviour (`ignore_if_match`, `redirect`, `dtd`, `corrupt:<path>`)."""
+    misbehaviour (`ignore_if_match`, `redirect`, `dtd`, `corrupt:<path>`).
+    `nutstore` answers the way that service was seen to: ETags without quotes and only
+    from GET, `If-None-Match` ignored, 409 for a MOVE onto a file, no folder deletion;
+    `limit` is how many requests it takes before it says 503."""
 
     def __init__(self):
         self.files: dict[str, tuple[bytes, str]] = {}
@@ -67,6 +70,7 @@ class FakeDav:
         self.xml: bytes | None = None  # a PROPFIND body to answer with instead
         self.log: list[tuple[str, str]] = []
         self.counter = 0
+        self.limit: int | None = None
         self.mutex = threading.Lock()
         dav = self
 
@@ -101,6 +105,8 @@ class FakeDav:
                         return self._send(
                             401, headers={"WWW-Authenticate": 'Basic realm="dav"'}
                         )
+                    if dav.limit is not None and len(dav.log) > dav.limit:
+                        return self._send(503)
                     for key in (f"{method} {path}", method):
                         queue = dav.faults.get(key)
                         if queue:
@@ -141,7 +147,8 @@ class FakeDav:
 
             def _etag(self):
                 dav.counter += 1
-                return f'"e{dav.counter}"'
+                tag = f"e{dav.counter}"
+                return tag if "nutstore" in dav.flags else f'"{tag}"'
 
             def _do_PUT(self, path, body):
                 if not self._parent_ok(path) or path + "/" in dav.dirs:
@@ -151,11 +158,17 @@ class FakeDav:
                 if match and "ignore_if_match" not in dav.flags:
                     if current is None or current[1] != match:
                         return self._send(412)
-                if self.headers.get("If-None-Match") == "*" and current is not None:
+                nutstore = "nutstore" in dav.flags
+                if (
+                    self.headers.get("If-None-Match") == "*"
+                    and current is not None
+                    and not nutstore
+                ):
                     return self._send(412)
                 etag = self._etag()
                 dav.files[path] = (body, etag)
-                self._send(204 if current else 201, headers={"ETag": etag})
+                headers = {} if nutstore else {"ETag": etag}
+                self._send(204 if current else 201, headers=headers)
 
             def _do_GET(self, path, body, head=False):
                 found = dav.files.get(path)
@@ -173,7 +186,8 @@ class FakeDav:
                     return
                 if f"corrupt:{path}" in dav.flags and data:
                     data = bytes([data[0] ^ 0xFF]) + data[1:]
-                self._send(200, data, {"ETag": found[1]}, head=head)
+                hidden = head and "nutstore" in dav.flags
+                self._send(200, data, {} if hidden else {"ETag": found[1]}, head=head)
 
             def _do_HEAD(self, path, body):
                 self._do_GET(path, body, head=True)
@@ -185,6 +199,8 @@ class FakeDav:
                     del dav.files[key]
                     hit = True
                 if key + "/" in dav.dirs:
+                    if "nutstore" in dav.flags:
+                        return self._send(403)
                     for name in [n for n in dav.files if n.startswith(key + "/")]:
                         del dav.files[name]
                     dav.dirs = {d for d in dav.dirs if not d.startswith(key + "/")}
@@ -200,7 +216,7 @@ class FakeDav:
                     return self._send(409)
                 exists = dest in dav.files
                 if exists and self.headers.get("Overwrite") == "F":
-                    return self._send(412)
+                    return self._send(409 if "nutstore" in dav.flags else 412)
                 del dav.files[path]
                 dav.files[dest] = found
                 self._send(204 if exists else 201)
@@ -279,6 +295,37 @@ class FakeDav:
 
 
 # ---- fixtures and helpers ------------------------------------------------------------
+
+
+def pack_members(dav) -> dict[str, dict[str, bytes]]:
+    """`{path of a pack: {sha256: content}}`."""
+    out = {}
+    for path in dav.names("packs/"):
+        with tarfile.open(fileobj=io.BytesIO(dav.files[path][0])) as tar:
+            out[path] = {m.name: tar.extractfile(m).read() for m in tar}
+    return out
+
+
+def blob_shas(dav) -> set[str]:
+    """Every figure and document on the remote, in a pack or as a file of its own."""
+    loose = {n.rsplit("/", 1)[-1] for n in dav.names("blobs/")}
+    return loose.union(*pack_members(dav).values())
+
+
+def to_loose(dav) -> None:
+    """Turn the remote into what an expnote before packs left: one file per content."""
+    for path, members in pack_members(dav).items():
+        del dav.files[path]
+        for sha, content in members.items():
+            dav.files[f"/dav/blobs/{sha[:2]}/{sha}"] = (content, f'"{sha[:8]}"')
+            dav.dirs |= {"/dav/blobs/", f"/dav/blobs/{sha[:2]}/"}
+
+    def old(manifest):
+        manifest.pop("packs", None)
+        for sha, info in manifest["blobs"].items():
+            info["path"] = f"blobs/{sha[:2]}/{sha}"
+
+    set_manifest(dav, old)
 
 
 @pytest.fixture(autouse=True)
@@ -580,7 +627,8 @@ def test_client_retries_redirects_and_xml_limits(dav, tmp_path, monkeypatch):
     dav.faults["GET /dav/f"] = [503, 503, 503, 503]
     with pytest.raises(webdav.WebDavError) as caught:
         client.get("f")
-    assert caught.value.code == "WEBDAV_HTTP_ERROR" and caught.value.status == 503
+    assert caught.value.code == "WEBDAV_BUSY" and caught.value.status == 503
+    assert caught.value.retryable is True
     dav.flags.add("redirect")
     with pytest.raises(webdav.WebDavError) as caught:
         client.get("f")
@@ -696,7 +744,7 @@ def test_bundle_holds_only_the_whitelist(dav, tmp_path, monkeypatch, user_gate):
         "research/events.jsonl",
     }
     assert must <= names, sorted(must - names)
-    assert not [n for n in names if n.endswith((".png", ".jpg"))]  # blobs, not tar
+    assert not [n for n in names if n.endswith((".png", ".jpg"))]  # in packs
     for name, blob in members.items():
         if name.endswith(".sqlite"):
             sqlite_ok(blob, tmp_path, name.replace("/", "_"))
@@ -714,14 +762,14 @@ def test_bundle_holds_only_the_whitelist(dav, tmp_path, monkeypatch, user_gate):
     assert {p["id"] for p in portable["projects"]} == {MANAGED, VAULT}
     text = json.dumps(portable)
     assert str(tmp_path) not in text and "vault_root" not in text
-    # figures: deduplicated blobs on the remote
+    # figures: once per content, in one pack named by its own hash
     index = json.loads(members[f"projects/{MANAGED}/image-index.json"])
     assert set(index) == {"fig.png", "sub/dup.png"} and len(set(index.values())) == 1
-    blob_names = dav.names("blobs/")
     sha = next(iter(index.values()))
-    assert f"/dav/blobs/{sha[:2]}/{sha}" in blob_names
-    assert len(blob_names) == pushed["data"]["blobs"]["referenced"]
-    assert dav.files[f"/dav/blobs/{sha[:2]}/{sha}"][0] == PNG
+    ((path, held),) = pack_members(dav).items()
+    assert path == f"/dav/packs/{hashlib.sha256(dav.files[path][0]).hexdigest()}.tar.gz"
+    assert len(held) == pushed["data"]["blobs"]["referenced"] and held[sha] == PNG
+    assert dav.names("blobs/") == []
     assert not dav.names("tmp/")  # staging area is emptied by the MOVE
 
 
@@ -767,15 +815,17 @@ def test_machine_switch_round_trip(dav, tmp_path, monkeypatch, user_gate):
     first = apply_cmd("push")
     assert first["_exit"] == 0 and first["data"]["revision"] == 1
     figures = first["data"]["blobs"]["toUpload"]
-    assert figures >= 2 and len(dav.names("blobs/")) == figures
+    assert figures >= 2 and len(blob_shas(dav)) == figures
     uploads = dav.count("PUT", "/dav/tmp/")
     # a second push is a new revision, but every figure is already on the
-    # remote (a HEAD hit, not uploaded again)
+    # remote: known from the manifest and one listing, not asked for one by one
+    asked = dav.count("HEAD")
     second = apply_cmd("push")
+    assert dav.count("HEAD") == asked
     assert second["data"]["revision"] == 2
     assert second["data"]["blobs"] == {
         "referenced": figures, "alreadyRemote": figures, "toUpload": 0,
-        "bytesToUpload": 0,
+        "bytesToUpload": 0, "packs": 0,
     }  # fmt: skip
     assert dav.count("PUT", "/dav/tmp/") == uploads + 1  # only the bundle
 
@@ -831,13 +881,130 @@ def test_machine_switch_round_trip(dav, tmp_path, monkeypatch, user_gate):
     assert ok("backup", "status")["state"] == "in-sync"
 
 
+def test_the_documents_of_the_state_folder_travel(
+    dav, tmp_path, monkeypatch, user_gate
+):
+    """Execution plans, templates and proposals have no other copy than these files."""
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    state, _ = build_managed()
+    profile = state / "profile.md"
+    text = profile.read_text()
+    assert text.startswith("---\n")
+    if "\ntemplates:" in text:
+        text = re.sub(r"\ntemplates:\n(?:[ ]+.*\n)*", "\n", text)
+    profile.write_text(text.replace("---\n", "---\ntemplates:\n  dir: own/forms\n", 1))
+    material = {
+        "ops/执行方案--one.md": "# Plan one\n", "ops/deep/journal/log.json": "{}",
+        "templates/plan.md": "# Template\n", "proposals/aa.md": "# Proposal\n",
+        "protocols/units.md": "# Units\n", "evidence/readout.md": "# Readout\n",
+        "own/forms/plan.md": "# Form\n", "template-sources.toml": 'plan = "project"\n',
+    }  # fmt: skip
+    for rel, body in material.items():
+        (state / rel).parent.mkdir(parents=True, exist_ok=True)
+        (state / rel).write_text(body)
+    (state / "ops" / "old.md.bak").write_text("a copy")
+    (state / "ops" / "link.md").symlink_to("/etc/hostname")
+    (state / "scratch").mkdir()
+    (state / "journal").mkdir(exist_ok=True)
+
+    def held(folder):
+        return {rel: (folder / rel).read_text() for rel in material}
+
+    pushed = apply_cmd("push")
+    assert pushed["_exit"] == 0, pushed
+    index = json.loads(bundle_members(dav)[f"projects/{MANAGED}/material-index.json"])
+    assert set(index) == set(material)
+    assert dav.manifest()["schemaVersion"] == 3
+    (left,) = [w for w in pushed["warnings"] if w["code"] == "STATE_NOT_INCLUDED"]
+    assert "scratch" in left["message"] and "ops/link.md" in left["message"]
+    assert "journal" not in left["message"] and ".bak" not in left["message"]
+    assert run("backup", "status")["data"]["state"] == "in-sync"
+
+    machine(tmp_path, monkeypatch, "B")
+    remote_set(dav)
+    done = apply_cmd("pull")
+    assert done["_exit"] == 0, done
+    assert done["data"]["materialFilesRestored"] == len(material)
+    there = project_state_dir(MANAGED)
+    assert held(there) == material and not (there / "scratch").exists()
+    assert run("backup", "status")["data"]["local"]["dirty"] is False
+    # an edit counts as a local change; a deleted file is gone on the other machine too
+    (there / "ops/执行方案--one.md").write_text("# Plan one, edited on B\n")
+    assert run("backup", "status")["data"]["local"]["dirty"] is True
+    (there / "proposals/aa.md").unlink()
+    assert apply_cmd("push")["_exit"] == 0
+
+    machine(tmp_path, monkeypatch, "A")
+    back = apply_cmd("pull")
+    assert back["_exit"] == 0, back
+    assert "edited on B" in (state / "ops/执行方案--one.md").read_text()
+    assert not (state / "proposals/aa.md").exists()
+    aside = Path(back["data"]["preBackup"])
+    assert [p.read_text() for p in aside.rglob("aa.md")] == ["# Proposal\n"]
+    assert (state / "scratch").is_dir() and (state / "ops/old.md.bak").is_file()
+    # a prune keeps what a retained snapshot names; a bare snapshot removes nothing
+    assert apply_cmd("prune", "--keep", "1")["_exit"] == 0
+    assert apply_cmd("push", "--no-assets")["_exit"] == 0
+    bare = apply_cmd("pull", "--force")
+    assert bare["_exit"] == 0 and "materialFilesRestored" not in bare["data"]
+    assert (state / "protocols/units.md").is_file()
+    shutil.rmtree(state / "ops")
+    again = apply_cmd("pull", "--rev", "2", "--force")
+    assert again["_exit"] == 0, again
+    assert "edited on B" in (state / "ops/执行方案--one.md").read_text()
+
+
+@pytest.mark.parametrize(
+    "rel", ["images/x.png", "annotations.sqlite", "../x.md", ".hidden/x.md", "loose.md"]
+)
+def test_a_material_index_cannot_name_another_place(
+    dav, tmp_path, monkeypatch, user_gate, rel
+):
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    state, _ = build_managed()
+    (state / "ops").mkdir(exist_ok=True)
+    (state / "ops" / "a.md").write_text("# A\n")
+    assert apply_cmd("push")["_exit"] == 0
+    good = bundle_members(dav)
+    name = f"projects/{MANAGED}/material-index.json"
+    (sha,) = {v for k, v in json.loads(good[name]).items() if k == "ops/a.md"}
+    replace_bundle(dav, {**good, name: json.dumps({rel: sha}).encode()})
+    refused_pull(dav, tmp_path, monkeypatch, "BACKUP_CORRUPT")
+
+
+def test_workspaces_outside_the_data_home_do_not_stop_a_pull(
+    dav, tmp_path, monkeypatch, user_gate
+):
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    build_managed()
+    outside = tmp_path / "elsewhere"
+    for name in ("gone", "kept"):
+        made = cli("init", "--workspace", name, "--workspace-dir", outside / name)
+        assert made.exit_code == 0, made.output
+    shutil.rmtree(outside / "gone")
+    assert apply_cmd("push")["_exit"] == 0
+    kept = dump((outside / "kept" / "expnote.sqlite").read_bytes(), tmp_path)
+    done = apply_cmd("pull")
+    assert done["_exit"] == 0, done
+    assert dump((outside / "kept" / "expnote.sqlite").read_bytes(), tmp_path) == kept
+    assert not (outside / "gone").exists()
+    # a writer in such a workspace is still seen
+    with open(outside / "kept" / ".two_store.lock", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held = apply_cmd("pull")
+    assert held["error"]["code"] == "SYNC_SERVER_RUNNING", held
+
+
 def test_push_without_assets_skips_figures(dav, tmp_path, monkeypatch, user_gate):
     machine(tmp_path, monkeypatch, "A")
     remote_set(dav)
     build_managed()
     pushed = apply_cmd("push", "--no-assets")
     assert pushed["_exit"] == 0 and pushed["data"]["assetsIncluded"] is False
-    assert dav.names("blobs/") == []
+    assert blob_shas(dav) == set()
     assert dav.manifest()["assetsIncluded"] is False and dav.manifest()["blobs"] == {}
     assert f"projects/{MANAGED}/image-index.json" not in bundle_members(dav)
     machine(tmp_path, monkeypatch, "B")
@@ -1009,11 +1176,16 @@ def test_bad_archives_are_refused_before_touching_local_data(
     dav.flags.add(f"corrupt:{bundle_path}")
     refused("BACKUP_CORRUPT")
     dav.flags.clear()
-    # a corrupt figure blob
-    sha = next(iter(json.loads(good[f"projects/{MANAGED}/image-index.json"]).values()))
-    dav.flags.add(f"corrupt:/dav/blobs/{sha[:2]}/{sha}")
+    # a corrupt pack of figures, and a corrupt figure of a remote before packs
+    dav.flags.add(f"corrupt:{dav.names('packs/')[0]}")
     refused("BACKUP_CORRUPT")
     dav.flags.clear()
+    to_loose(dav)
+    dav.flags.add(f"corrupt:{dav.names('blobs/')[0]}")
+    refused("BACKUP_CORRUPT")
+    dav.flags.clear()
+    dav.files.clear()
+    dav.files.update(original[0])
     # a manifest that names a different hash
     manifest = dav.manifest()
     bad = dict(manifest, bundleSha256="0" * 64)
@@ -1182,12 +1354,13 @@ def test_status_list_and_prune(dav, tmp_path, monkeypatch, user_gate):
     assert [s["revision"] for s in listed["snapshots"]] == [3, 2, 1]
     assert [s["current"] for s in listed["snapshots"]] == [True, False, False]
     assert all(s["present"] for s in listed["snapshots"]) and listed["orphans"] == []
-    assert len(dav.names("snapshots/")) == 3 and len(dav.names("blobs/")) == 3
+    assert len(dav.names("snapshots/")) == 3 and len(blob_shas(dav)) == 3
 
     before = dict(dav.files)
     dry = run("backup", "prune", "--keep", "1")
     assert dry["_exit"] == 4 and dry["data"]["dryRun"] is True
     assert len(dry["data"]["deleteSnapshots"]) == 2 and dry["data"]["deleteBlobs"] == 2
+    assert dry["data"]["deletePacks"] == 2
     assert dict(dav.files) == before
     assert run("backup", "prune", "--keep", "0")["error"]["code"] == "USAGE_BAD_VALUE"
 
@@ -1196,8 +1369,9 @@ def test_status_list_and_prune(dav, tmp_path, monkeypatch, user_gate):
     assert len(dav.names("snapshots/")) == 1
     head = dav.manifest()
     assert head["revision"] == 3 and head["history"] == []
-    kept = dav.names("blobs/")
-    assert len(kept) == 1 and first_blob not in kept[0]  # referenced blob survives
+    kept = blob_shas(dav)
+    assert len(kept) == 1 and first_blob not in kept  # referenced figure survives
+    assert len(dav.names("packs/")) == 1 and len(head["packs"]) == 1
     assert [s["revision"] for s in ok("backup", "list")["snapshots"]] == [3]
     assert ok("backup", "status")["state"] == "in-sync"  # prune is not a revision
     # the kept snapshot still restores; a pruned revision is gone
@@ -1327,7 +1501,7 @@ def test_unresolved_vault_project_survives_a_to_b_to_c(
     ]
 
     assert apply_cmd("prune", "--keep", "1")["_exit"] == 0
-    assert hashlib.sha256(figure).hexdigest() in " ".join(dav.names("blobs/"))
+    assert hashlib.sha256(figure).hexdigest() in blob_shas(dav)
 
     machine(tmp_path, monkeypatch, "C")
     remote_set(dav)
@@ -1496,14 +1670,31 @@ def pushes_with_distinct_figures(dav, tmp_path, monkeypatch):
     return shas
 
 
-def blob_shas(dav):
-    return {n.rsplit("/", 1)[-1] for n in dav.names("blobs/")}
+def test_prune_keeps_a_pack_while_one_of_its_files_is_needed(
+    dav, tmp_path, monkeypatch, user_gate
+):
+    shas = pushes_with_distinct_figures(dav, tmp_path, monkeypatch)
+    # packs: {one, shared}, {two}, {three}; `shared` is in revision 2, which stays
+    done = apply_cmd("prune", "--keep", "2")
+    assert done["_exit"] == 0 and done["data"]["deletedBlobs"] == []
+    assert blob_shas(dav) == set(shas.values()) and len(dav.manifest()["packs"]) == 3
+    # a pack that a broken-off push left is not in the manifest and goes as well
+    dav.files[f"/dav/packs/{'a' * 64}.tar.gz"] = (b"left", '"x"')
+    done = apply_cmd("prune", "--keep", "1")
+    assert set(done["data"]["deletedBlobs"]) == {shas["one"], shas["shared"]}
+    assert done["data"]["deletePacks"] == 2
+    assert blob_shas(dav) == {shas["two"], shas["three"]}
+    assert len(dav.manifest()["packs"]) == len(dav.names("packs/")) == 2
+    machine(tmp_path, monkeypatch, "B")
+    remote_set(dav)
+    assert apply_cmd("pull")["_exit"] == 0
 
 
 def test_prune_keeps_every_retained_snapshots_figures(
     dav, tmp_path, monkeypatch, user_gate
 ):
     shas = pushes_with_distinct_figures(dav, tmp_path, monkeypatch)
+    to_loose(dav)
     assert blob_shas(dav) == set(shas.values())
     dry = run("backup", "prune", "--keep", "2")
     assert dry["_exit"] == 4 and dry["data"]["deleteBlobs"] == 1
@@ -1536,7 +1727,7 @@ def test_prune_refuses_when_a_retained_snapshot_is_unverifiable(
         assert run(*args)["error"]["code"] == "BACKUP_CORRUPT"
     assert apply_cmd("prune", "--keep", "2")["error"]["code"] == "BACKUP_CORRUPT"
     assert dict(dav.files) == broken  # nothing was deleted along the way
-    assert blob_shas(dav) == {n.rsplit("/", 1)[-1] for n in before if "/blobs/" in n}
+    assert dav.names("packs/") == sorted(n for n in before if "/packs/" in n)
 
 
 def test_prune_skips_blob_deletion_when_the_manifest_moved(
@@ -1752,7 +1943,7 @@ def test_exclusions_apply_to_every_nested_path_and_figure(
     assert "workspaces/ws1/doc-assets/a/charts.json" in members
     index = json.loads(members[f"projects/{MANAGED}/image-index.json"])
     assert set(index) == {"fig.png", "sub/dup.png"}
-    assert len(dav.names("blobs/")) == 1
+    assert len(blob_shas(dav)) == 1
     assert not backup.allowed_member("workspaces/ws1/doc-assets/a/backup.toml")
     assert not backup.allowed_member("workspaces/ws1/doc-assets/ops/x.json")
     assert not backup.allowed_member("workspaces/ws1/doc-assets/a-cache/x.json")
@@ -1833,6 +2024,12 @@ def test_manifests_are_validated_fail_closed(dav, tmp_path, monkeypatch, user_ga
         lambda m: m.update(deviceId=None),
         lambda m: m.update(blobs={"nothex": {"path": "blobs/no/nothex", "bytes": 1}}),
         lambda m: m.update(blobs={sha: {"path": "../x", "bytes": 1}}),
+        lambda m: m.update(packs=[]),
+        lambda m: m.update(packs={"nothex": {"bytes": 1, "blobs": {sha: 1}}}),
+        lambda m: m.update(packs={sha: {"bytes": True, "blobs": {sha: 1}}}),
+        lambda m: m.update(packs={sha: {"bytes": 1, "blobs": {}}}),
+        lambda m: m.update(packs={sha: {"bytes": 1, "blobs": {"../x": 1}}}),
+        lambda m: m.update(packs={}),  # the figures say they are in a pack
         lambda m: m.update(history="nope"),
         lambda m: m["history"][0].update(assetsIncluded=1),
         lambda m: m["history"][0].update(revision=m["revision"]),
@@ -1846,7 +2043,7 @@ def test_manifests_are_validated_fail_closed(dav, tmp_path, monkeypatch, user_ga
         assert body["error"]["code"] == "BACKUP_CORRUPT", body
     dav.files.clear()
     dav.files.update(pristine)
-    set_manifest(dav, lambda m: m.update(schemaVersion=3))
+    set_manifest(dav, lambda m: m.update(schemaVersion=4))
     assert run("backup", "status")["error"]["code"] == "BACKUP_SCHEMA_TOO_NEW"
     dav.files.clear()
     dav.files.update(pristine)
@@ -1865,7 +2062,7 @@ def test_manifests_are_validated_fail_closed(dav, tmp_path, monkeypatch, user_ga
     assert project["id"] == MANAGED
     for mutate in (
         lambda m, p: m.update(schemaVersion="1"),
-        lambda m, p: m.update(schemaVersion=3),
+        lambda m, p: m.update(schemaVersion=4),
         lambda m, p: m.update(projects="nope"),
         lambda m, p: p.update(id="../evil"),
         lambda m, p: p.update(id="a/b"),
@@ -1994,32 +2191,145 @@ def test_interrupted_swap_is_detected_and_rolled_back(tmp_path, monkeypatch):
 # 11: blob dedup and MOVE
 
 
-def test_blob_move_conflicts_and_damaged_remote_blobs_are_refused(
+def test_pack_move_conflicts_and_damaged_packs_are_refused(
     dav, tmp_path, monkeypatch, user_gate
 ):
     machine(tmp_path, monkeypatch, "A")
     remote_set(dav)
     build_managed()
-    sha = hashlib.sha256(PNG).hexdigest()
-    blob = f"/dav/blobs/{sha[:2]}/{sha}"
-    dav.faults["MOVE"] = [409]  # the first MOVE is the blob: never "already there"
+    dav.faults["MOVE"] = [409]  # the first MOVE is the pack: nothing is there
     body = apply_cmd("push")
     assert body["error"]["code"] == "WEBDAV_PRECONDITION_FAILED", body
-    assert "/dav/manifest.json" not in dav.files and blob not in dav.files
+    assert "/dav/manifest.json" not in dav.files and not dav.names("packs/")
     assert not dav.names("tmp/")  # the staged upload was cleaned up
-    assert apply_cmd("push")["_exit"] == 0  # and a clean retry works
-    # a 412 on a blob that is really there and whole is a dedup
-    dav.faults[f"HEAD {blob}"] = [404]  # the pre-check "misses" it ...
-    assert apply_cmd("push")["_exit"] == 0  # ... MOVE answers 412, HEAD confirms
-    # a truncated remote blob is never trusted
-    dav.files[blob] = (PNG[:10], dav.files[blob][1])
-    for fault in (None, [404]):
-        if fault:
-            dav.faults[f"HEAD {blob}"] = fault
+    # broken off after the pack: the next push finds it and does not send it again
+    dav.faults["PUT /dav/manifest.json"] = [403]
+    assert apply_cmd("push")["ok"] is False
+    (pack,) = dav.names("packs/")
+    # not listed, so sent again: the refused MOVE (412, or 409 there) is no failure,
+    # the pack is there and whole; what stops this push is the manifest once more
+    for flags in (set(), {"nutstore"}):
+        dav.flags = flags
+        dav.faults["PROPFIND /dav/packs/"] = [404]
+        dav.faults["PUT /dav/manifest.json"] = [403]
+        sent = dav.count("PUT", "/dav/tmp/")
         body = apply_cmd("push")
-        assert body["error"]["code"] == "BACKUP_CORRUPT", body
-        assert dav.manifest()["revision"] == 2
-    assert not dav.names("tmp/")
+        assert "PUT" in body["error"]["message"], body
+        assert dav.count("PUT", "/dav/tmp/") == sent + 2
+        assert dav.names("packs/") == [pack]
+    dav.flags = set()
+    sent = dav.count("PUT", "/dav/tmp/")
+    assert apply_cmd("push")["_exit"] == 0
+    assert dav.count("PUT", "/dav/tmp/") == sent + 1  # only the bundle
+    # a truncated pack is never trusted
+    whole = dav.files[pack]
+    dav.files[pack] = (whole[0][:10], whole[1])
+    body = apply_cmd("push")
+    assert body["error"]["code"] == "BACKUP_CORRUPT", body
+    assert dav.manifest()["revision"] == 1 and not dav.names("tmp/")
+    # one that is gone is sent again, and the push says so
+    del dav.files[pack]
+    body = apply_cmd("push")
+    assert body["_exit"] == 0 and dav.names("packs/") == [pack]
+    assert "BACKUP_PACK_LOST" in [w["code"] for w in body["warnings"]]
+
+
+def test_a_remote_from_before_packs_is_read_and_moves_to_packs(
+    dav, tmp_path, monkeypatch, user_gate
+):
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    build_managed()
+    assert apply_cmd("push")["_exit"] == 0
+    to_loose(dav)
+    machine(tmp_path, monkeypatch, "B")
+    remote_set(dav)
+    assert apply_cmd("pull")["_exit"] == 0
+    image = project_state_dir(MANAGED) / "images" / "fig.png"
+    assert image.read_bytes() == PNG
+    assert apply_cmd("push")["_exit"] == 0
+    assert len(dav.names("packs/")) == 1
+
+
+def test_files_are_grouped_by_size_and_the_same_way_every_time(tmp_path, monkeypatch):
+    from expnote.research import backup_packs
+
+    monkeypatch.setattr(backup_packs, "PACK_BYTES", 10)
+    sizes = {"a": 4, "b": 6, "c": 25, "d": 1, "e": 10}
+    assert backup_packs.groups(sizes, sizes) == [["a", "b"], ["c"], ["d"], ["e"]]
+    assert backup_packs.groups(reversed(sizes), sizes) == [
+        ["a", "b"], ["c"], ["d"], ["e"],
+    ]  # fmt: skip
+    assert backup_packs.groups([], sizes) == []
+
+
+def test_a_server_like_nutstore(dav, tmp_path, monkeypatch, user_gate):
+    """Its other status codes are understood, and it is called rarely."""
+    dav.flags.add("nutstore")
+    machine(tmp_path, monkeypatch, "A")
+    ok("backup", "remote", "set", dav.url, "--username", USER, "--prefix", "expnote",
+       "--allow-insecure-http")  # fmt: skip
+    doctor = ok("backup", "doctor")
+    assert doctor["ok"] is True, doctor
+    assert not [n for n in dav.files if "doctor" in n]
+    state, _ = build_managed()
+    for number in range(60):
+        (state / "images" / f"n{number}.png").write_bytes(PNG + b"%d" % number)
+
+    def requests(action):
+        before = len(dav.log)
+        body = action()
+        assert body["_exit"] == 0, body
+        return len(dav.log) - before
+
+    assert requests(lambda: apply_cmd("push")) < 30
+    assert requests(lambda: apply_cmd("push")) < 30
+    machine(tmp_path, monkeypatch, "B")
+    ok("backup", "remote", "set", dav.url, "--username", USER, "--prefix", "expnote",
+       "--allow-insecure-http")  # fmt: skip
+    assert requests(lambda: apply_cmd("pull")) < 30
+    images = project_state_dir(MANAGED) / "images"
+    assert (images / "n59.png").read_bytes() == PNG + b"59"
+    assert requests(lambda: apply_cmd("prune", "--keep", "1")) < 30
+
+    # B publishes; A, behind by then, is refused as on any server
+    machine(tmp_path, monkeypatch, "B")
+    (images / "n0.png").write_bytes(PNG + b"b")
+    assert apply_cmd("push")["_exit"] == 0
+    machine(tmp_path, monkeypatch, "A")
+    assert run("backup", "status")["data"]["state"] in ("behind", "diverged")
+    assert apply_cmd("push")["ok"] is False
+    # out of requests: said plainly, worth trying again later
+    dav.limit = len(dav.log) + 1
+    error = run("backup", "list")["error"]
+    assert error["code"] == "WEBDAV_BUSY" and error["retryable"] is True
+
+
+def test_a_first_push_looks_again_before_it_writes(
+    dav, tmp_path, monkeypatch, user_gate
+):
+    """A server that ignores `If-None-Match` would overwrite the other machine's."""
+    from expnote.research import backup
+
+    dav.flags.add("nutstore")
+    machine(tmp_path, monkeypatch, "A")
+    remote_set(dav)
+    build_managed()
+    assert apply_cmd("push")["_exit"] == 0
+    other = dav.files.pop("/dav/manifest.json")
+    fetch, calls = backup.fetch_manifest, []
+
+    def late(client):
+        calls.append(1)
+        if len(calls) == 2:  # published while this one was uploading
+            dav.files["/dav/manifest.json"] = other
+        return fetch(client)
+
+    machine(tmp_path, monkeypatch, "B")
+    remote_set(dav)
+    monkeypatch.setattr(backup, "fetch_manifest", late)
+    assert apply_cmd("push")["error"]["code"] == "SYNC_REMOTE_CHANGED"
+    assert dav.files["/dav/manifest.json"] == other
 
 
 # 12: configuration

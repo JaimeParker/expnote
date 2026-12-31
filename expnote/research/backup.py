@@ -12,15 +12,16 @@ What a bundle holds (and nothing else):
   consistent `Connection.backup()` copy, rollback journal, integrity-checked),
   `events.jsonl`, `profile.md`, `revisions/*.md`, `image-index.json` (the figures)
   and `asset-index.json` (`revisions/assets`: attachments of pages and registered
-  figures); of a detached project also `content-index.json` (its content root); the
-  files live as deduplicated blobs on the remote, keyed by SHA-256;
+  figures) and `material-index.json` (the documents in its state folder: `ops/`,
+  `templates/`, ...); of a detached project also `content-index.json` (its content
+  root); the files live once per SHA-256 in packs on the remote (`backup_packs`);
 - per linked workspace: `expnote.sqlite`, the sidecar `annotations.sqlite`,
   `config.toml`, `doc-assets/**`;
 - `projects-manifest.json` (portable fields only, no host path),
   `config/document-capabilities.toml`, `research/events.jsonl`.
 
-Never: derived indexes, `*.bak`, `*.pre-*.sqlite`, journals, migration and ops
-folders, spill, `*-wal`, `*-shm`, locks, `web-servers.json`, caches,
+Never: derived indexes, `*.bak`, `*.pre-*.sqlite`, journals, migration folders,
+spill, `*-wal`, `*-shm`, locks, `web-servers.json`, caches,
 `backup-state.json`, `backup.toml`, `external-roots.json`, `run-media.json`
 or the machine-local `projects.toml`.
 """
@@ -55,7 +56,7 @@ from expnote.path_guard import (
     open_regular_fd,
     resolve_within,
 )
-from expnote.research import backup_content, webdav
+from expnote.research import backup_content, backup_material, backup_packs, webdav
 from expnote.research.envelope import CommandResult
 from expnote.research.errors import ResearchError
 from expnote.research.registry import (
@@ -82,6 +83,8 @@ SCHEMA = 1
 # The manifests' schema once a snapshot has a content root: an expnote that does not
 # know `content-index.json` would prune those files, so it must refuse the remote.
 CONTENT_SCHEMA = 2
+# Likewise once a snapshot has a `material-index.json` or its files are in packs.
+MATERIAL_SCHEMA = 3
 STATE_FILE = "backup-state.json"
 MANIFEST = "manifest.json"
 GLOBAL_FILES = {
@@ -102,7 +105,7 @@ _ALLOWED = re.compile(
     r"|config/document-capabilities\.toml"
     r"|research/events\.jsonl"
     rf"|projects/{_ID}/(?:annotations\.sqlite|decisions\.sqlite|todos\.sqlite"
-    r"|events\.jsonl|profile\.md|(?:image|asset|content)-index\.json"
+    r"|events\.jsonl|profile\.md|(?:image|asset|content|material)-index\.json"
     r"|revisions/[^/]+\.md)"
     rf"|workspaces/{_ID}/(?:expnote\.sqlite|annotations\.sqlite|config\.toml"
     r"|doc-assets/[^/]+(?:/[^/]+)*)"
@@ -375,6 +378,8 @@ def lock_files(
             found.add(state / "projects" / safe / ".two_store.lock")
     for name in _known_workspaces(extra_workspaces):
         wdir = _workspace_dir(name)
+        if name not in (extra_workspaces or ()) and not wdir.is_dir():
+            continue  # a registered workspace whose folder is gone has no writer
         found.add(wdir / ".two_store.lock")
         found.add(wdir / ".expnote.sqlite.migrate.lock")
     if include_missing:
@@ -419,7 +424,7 @@ def _probe_store_idle(path: Path) -> None:
 
 def _open_lock_nofollow(path: Path, *, create: bool) -> int | None:
     """Open a lock file without crossing symlinks (refusing non-regular files)."""
-    root = data_home()
+    root = _state_root(path, path.parent)
     try:
         resolve_within(root, path.relative_to(root))
     except (PathGuardError, ValueError):
@@ -776,6 +781,8 @@ class Collected:
     assets_held: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     # detached project -> path below its content root -> hash
     contents: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    # project -> path of a document below its state folder -> hash
+    materials: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
     blob_sources: dict[str, Path] = dataclasses.field(default_factory=dict)
     blob_sizes: dict[str, int] = dataclasses.field(default_factory=dict)
     projects: list[dict] = dataclasses.field(default_factory=list)
@@ -797,13 +804,25 @@ class Collected:
         )
 
     @property
+    def schema(self) -> int:
+        """The oldest manifest schema that knows everything in this snapshot."""
+        if self.materials and self.assets:
+            return MATERIAL_SCHEMA
+        return CONTENT_SCHEMA if self.contents else SCHEMA
+
+    @property
     def fingerprint(self) -> str:
         lines = [
             f"{m.arc}\0{m.digest}"
             for m in self.members.values()
             if m.arc not in ("research/events.jsonl", "projects-manifest.json")
             and not m.arc.endswith(
-                ("/image-index.json", "/asset-index.json", f"/{backup_content.INDEX}")
+                (
+                    "/image-index.json",
+                    "/asset-index.json",
+                    f"/{backup_content.INDEX}",
+                    f"/{backup_material.INDEX}",
+                )
             )
         ]
         lines += [
@@ -819,6 +838,11 @@ class Collected:
         lines += [
             f"projects/{pid}/content/{rel}\0{sha}"
             for pid, files in self.contents.items()
+            for rel, sha in files.items()
+        ]
+        lines += [
+            f"projects/{pid}/material/{rel}\0{sha}"
+            for pid, files in self.materials.items()
             for rel, sha in files.items()
         ]
         manifest = self.members.get("projects-manifest.json")
@@ -1027,6 +1051,7 @@ def _collect_project(
                         out, f"{prefix}/revisions/{name}", revisions / name, root=root
                     )
             _collect_assets(out, pid, revisions / "assets", root)
+        backup_material.collect(out, pid, state)
     images_dir = _project_images_dir(entry, out)
     files: dict[str, str] = {}
     if images_dir is not None:
@@ -1204,7 +1229,7 @@ def collect(
                     "included (register it, then push again)",
                 )
     manifest = {
-        "schemaVersion": CONTENT_SCHEMA if out.contents else SCHEMA,
+        "schemaVersion": out.schema,
         "activeProject": (
             registry.active_project
             if registry.active_project in registry.projects
@@ -1253,11 +1278,15 @@ def build_bundle(collected: Collected, dest: Path) -> tuple[str, int]:
                 with open(member.path, "rb") as handle:
                     tar.addfile(info, handle)
         gz.close()
+    return _file_sha(dest), dest.stat().st_size
+
+
+def _file_sha(path: Path) -> str:
     sha = hashlib.sha256()
-    with open(dest, "rb") as handle:
+    with open(path, "rb") as handle:
         while chunk := handle.read(HASH_CHUNK):
             sha.update(chunk)
-    return sha.hexdigest(), dest.stat().st_size
+    return sha.hexdigest()
 
 
 def safe_extract(bundle: Path, dest: Path) -> dict[str, int]:
@@ -1465,7 +1494,7 @@ def _parse_manifest(raw: bytes) -> dict:
     version = data.get("schemaVersion")
     if type(version) is not int:
         raise _corrupt("the remote manifest.json is malformed")
-    if version > CONTENT_SCHEMA:
+    if version > MATERIAL_SCHEMA:
         raise _too_new("the remote backup uses a newer manifest schema")
     if version < SCHEMA:
         raise _corrupt("the remote manifest.json is malformed")
@@ -1483,6 +1512,10 @@ def _parse_manifest(raw: bytes) -> dict:
                 "the remote manifest.json history has a repeated or future revision"
             )
         seen.add(row["revision"])
+    packs = data.get("packs", {})
+    if not backup_packs.valid(packs):
+        raise _corrupt("the remote manifest.json packs are malformed")
+    where = backup_packs.locate(packs)
     blobs = data.get("blobs", {})
     if not isinstance(blobs, dict):
         raise _corrupt("the remote manifest.json blobs are malformed")
@@ -1490,7 +1523,8 @@ def _parse_manifest(raw: bytes) -> dict:
         if (
             not _hex64(sha)
             or not isinstance(info, dict)
-            or info.get("path") != _blob_path(sha)
+            or info.get("path")
+            != (backup_packs.path_of(where[sha]) if sha in where else _blob_path(sha))
             or type(info.get("bytes")) is not int
             or info["bytes"] < 0
         ):
@@ -1542,7 +1576,7 @@ def _verify_remote_blob_content(
         tmp_path = Path(tf.name)
     try:
         got_sha, got_size, _ = _fetch_file(
-            client, dest, tmp_path, webdav.MAX_BLOB_BYTES, "a remote figure"
+            client, dest, tmp_path, webdav.MAX_PACK_BYTES, "a remote figure"
         )
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -1568,8 +1602,9 @@ def _upload(
     immutable: bool = False,
 ) -> None:
     """PUT `source` to `tmp/<uuid>`, check what was sent, then MOVE it to `dest`
-    with `Overwrite: F`. For an immutable blob a `412` (it exists) is accepted
-    only after verifying the remote copy's length AND SHA-256; a `409` never is."""
+    with `Overwrite: F`. For an immutable file a `412`, or the `409` some servers
+    answer instead, is accepted only when the file is there and its length AND SHA-256
+    are verified."""
     tmp = f"tmp/{uuid.uuid4().hex}"
     fd = open_regular_fd(source)
     if fd is None:
@@ -1594,7 +1629,7 @@ def _upload(
     except WebDavError as error:
         with contextlib.suppress(ResearchError):
             client.delete(tmp)
-        if immutable and error.status == 412:
+        if immutable and error.status in (409, 412):
             info = client.head(dest)
             if info is None:
                 raise
@@ -1776,28 +1811,20 @@ def push(
                         "limit": webdav.MAX_BLOB_BYTES,
                     },
                 )
-        remote_blobs = (remote or {}).get("blobs") or {}
-        missing = []
-        for sha in referenced:
-            dest = _blob_path(sha)
-            info = client.head(dest)
-            if info is None:
-                missing.append(sha)
-                continue
-            want_size = col.blob_sizes[sha]
-            if info["bytes"] is not None and info["bytes"] != want_size:
-                raise _remote_blob_damaged(dest, info["bytes"], want_size)
-            known = remote_blobs.get(sha)
-            # If the server gave no Content-Length or this blob was never
-            # recorded in the current manifest, verify its bytes before reusing.
-            if (
-                info["bytes"] is None
-                or not isinstance(known, dict)
-                or known.get("bytes") != want_size
-            ):
-                _verify_remote_blob_content(
-                    client, dest, expect_sha=sha, expect_size=want_size
-                )
+        known = (remote or {}).get("packs") or {}
+        packs, listed = backup_packs.present(client, known)
+        lost = [
+            {
+                "code": "BACKUP_PACK_LOST",
+                "message": f"{len(known) - len(packs)} pack(s) of figures and "
+                "documents are gone from the remote: what this machine still has is "
+                "sent again, "
+                "older snapshots may not restore completely",
+            }
+        ] * (len(packs) < len(known))
+        held = backup_packs.locate(packs)
+        missing = [sha for sha in referenced if sha not in held]
+        to_pack = backup_packs.groups(missing, col.blob_sizes)
         new_rev = (remote["revision"] if remote else 0) + 1
         moment = _now()
         snapshot_id = (
@@ -1819,6 +1846,7 @@ def push(
                 "alreadyRemote": len(referenced) - len(missing),
                 "toUpload": len(missing),
                 "bytesToUpload": sum(col.blob_sizes[s] for s in missing),
+                "packs": len(to_pack),
             },
             "remote": _remote_view(remote),
             "local": {
@@ -1829,7 +1857,9 @@ def push(
         }
         if not apply:
             data.update(dryRun=True, applied=False, confirmCommand=confirm_command)
-            return CommandResult(data, warnings=col.warnings, exit_code=DRY_RUN_EXIT)
+            return CommandResult(
+                data, warnings=col.warnings + lost, exit_code=DRY_RUN_EXIT
+            )
         bundle = stage / "bundle.tar.gz"
         bundle_sha, bundle_bytes = build_bundle(col, bundle)
         if bundle_bytes > webdav.MAX_BUNDLE_BYTES:
@@ -1842,24 +1872,28 @@ def push(
                 details={"bytes": bundle_bytes, "limit": webdav.MAX_BUNDLE_BYTES},
             )
         bundle_rel = f"snapshots/{snapshot_id}.tar.gz"
-        client.ensure_dirs("tmp")
-        client.ensure_dirs("snapshots")
-        made: set[str] = set()
-        for sha in missing:
-            if sha[:2] not in made:
-                client.ensure_dirs(f"blobs/{sha[:2]}")
-                made.add(sha[:2])
-            _upload(
-                client, col.blob_sources[sha], _blob_path(sha),
-                expect_sha=sha, expect_size=col.blob_sizes[sha], immutable=True,
-            )  # fmt: skip
+        for folder in ("tmp", "snapshots", backup_packs.FOLDER):
+            client.ensure_dirs(folder)
+        for shas in to_pack:
+            local = stage / "pack.tar.gz"
+            name, entry = backup_packs.build(
+                shas, col.blob_sources, col.blob_sizes, local
+            )
+            if listed.get(name) != entry["bytes"]:  # else a push broke off after it
+                _upload(
+                    client, local, backup_packs.path_of(name),
+                    expect_sha=name, expect_size=entry["bytes"], immutable=True,
+                )  # fmt: skip
+            packs[name] = entry
+        where = backup_packs.locate(packs)
         _upload(client, bundle, bundle_rel, expect_sha=bundle_sha)
         from expnote import db
         from expnote.research import annotation_store
 
         manifest = {
             "schemaVersion": max(
-                CONTENT_SCHEMA if col.contents else SCHEMA,
+                col.schema,
+                MATERIAL_SCHEMA if packs else SCHEMA,
                 remote["schemaVersion"] if remote else SCHEMA,
             ),
             "kind": KIND,
@@ -1873,9 +1907,13 @@ def push(
             "bundleBytes": bundle_bytes,
             "assetsIncluded": not no_assets,
             "blobs": {
-                sha: {"path": _blob_path(sha), "bytes": col.blob_sizes[sha]}
+                sha: {
+                    "path": backup_packs.path_of(where[sha]),
+                    "bytes": col.blob_sizes[sha],
+                }
                 for sha in referenced
             },
+            "packs": packs,
             "schemas": {
                 "annotationsMax": annotation_store.SCHEMA_VERSION,
                 "expnoteMax": db.SCHEMA_VERSION,
@@ -1893,6 +1931,12 @@ def push(
                 exit_code=5,
                 remediation="run `expnote backup prune` before pushing again",
                 details={"bytes": len(body), "limit": webdav.MAX_MANIFEST_BYTES},
+            )
+        # Not every server obeys `If-None-Match`, so the first push looks once more.
+        if remote is None and fetch_manifest(client)[0] is not None:
+            raise _remote_changed(
+                "another machine published while this push was uploading; "
+                "nothing was published",
             )
         try:
             if remote is None:
@@ -1925,7 +1969,7 @@ def push(
             lastLocalFingerprint=col.fingerprint,
             unresolvedProjects=col.unresolved,
         )
-        warnings = col.warnings + audit(
+        warnings = col.warnings + lost + audit(
             "backup.push",
             {
                 "command": "backup push",
@@ -2465,8 +2509,9 @@ def pull(
                 exit_code=DRY_RUN_EXIT,
             )
         applied = _pull_apply(
-            client, config, target, bundle_rel, bundle_sha, stage, state, force, prior
-        )
+            client, config, target, bundle_rel, bundle_sha, stage, state, force, prior,
+            remote.get("packs") or {},
+        )  # fmt: skip
         data.update(applied)
         data.update(dryRun=False, applied=True)
         warnings = local.warnings + applied.pop("warnings", [])
@@ -2501,7 +2546,7 @@ def _read_projects_manifest(path: Path) -> tuple[list[dict], str | None]:
     if (
         not isinstance(meta, dict)
         or type(meta.get("schemaVersion")) is not int
-        or not SCHEMA <= meta["schemaVersion"] <= CONTENT_SCHEMA
+        or not SCHEMA <= meta["schemaVersion"] <= MATERIAL_SCHEMA
         or not isinstance(meta.get("projects"), list)
     ):
         raise _corrupt("the bundle's projects-manifest.json is malformed")
@@ -2573,8 +2618,10 @@ def _stage_assets(
             shutil.copyfile((local if sha in here else blob_dir) / sha, staged / sha)
 
 
-def _download_blobs(client: WebDavClient, needed: Iterable, blob_dir: Path) -> None:
-    for blob in sorted(needed):
+def _download_blobs(
+    client: WebDavClient, needed: Iterable, blob_dir: Path, packs: dict
+) -> None:
+    for blob in sorted(backup_packs.fetch(client, needed, packs, blob_dir)):
         path = blob_dir / blob
         if path.is_file():
             continue
@@ -2596,6 +2643,7 @@ def _pull_apply(
     state: dict | None,
     force: bool,
     prior: dict,
+    packs: dict,
 ) -> dict:
     warnings: list[dict] = []
     downloaded = stage / "bundle.tar.gz"
@@ -2629,9 +2677,12 @@ def _pull_apply(
     indexes: dict[str, dict[str, str]] = {}
     asset_indexes: dict[str, dict[str, str]] = {}
     contents: dict[str, dict[str, str]] = {}
+    materials: dict[str, dict[str, str]] = {}
     for arc in sizes:
         if arc.endswith(f"/{backup_content.INDEX}"):
             contents[arc.split("/")[1]] = backup_content.read_index(root / arc)
+        if arc.endswith(f"/{backup_material.INDEX}"):
+            materials[arc.split("/")[1]] = backup_content.read_index(root / arc)
         match = re.fullmatch(r"projects/([^/]+)/(image|asset)-index\.json", arc)
         if match:
             kept = indexes if match.group(2) == "image" else asset_indexes
@@ -2644,8 +2695,9 @@ def _pull_apply(
     registry = load_registry()
     needed = _plan_figures(indexes, layouts, registry)
     backup_content.plan(contents, needed)
-    _download_blobs(client, needed, blob_dir)
-    _download_blobs(client, _missing_assets(asset_indexes), blob_dir)
+    backup_material.plan(materials, needed)
+    _download_blobs(client, needed, blob_dir, packs)
+    _download_blobs(client, _missing_assets(asset_indexes), blob_dir, packs)
     swapper = Swapper()
     fingerprint = None
     with hold_no_writers(
@@ -2667,14 +2719,16 @@ def _pull_apply(
             raise _dirty_error(state)  # edited while the bundle was downloading
         needed = _plan_figures(indexes, layouts, registry)
         content_files = backup_content.plan(contents, needed)
-        _download_blobs(client, needed, blob_dir)
-        _download_blobs(client, _missing_assets(asset_indexes), blob_dir)
+        material_files = backup_material.plan(materials, needed)
+        _download_blobs(client, needed, blob_dir, packs)
+        _download_blobs(client, _missing_assets(asset_indexes), blob_dir, packs)
         _stage_assets(root, bundle_pids, asset_indexes, blob_dir)
         try:
             _swap_in(
                 swapper, root, sizes, indexes, needed, blob_dir,
                 projects=manifest_projects, layouts=layouts, registry=registry,
                 assets=assets, workspaces=workspace_names, contents=contents,
+                materials=materials,
             )  # fmt: skip
             outcome = _register_projects(
                 swapper, manifest_projects, active, registry, warnings
@@ -2697,6 +2751,7 @@ def _pull_apply(
             swapper.cleanup()
         warnings += _refresh_derived(set(bundle_pids))
         warnings += backup_content.repairs(bundle_pids)
+        warnings += _unset_roots(bundle_pids)
         try:
             after = collect(
                 stage / "after",
@@ -2739,8 +2794,11 @@ def _pull_apply(
         "updated": outcome["updated"],
         "rebindRequired": outcome["rebindRequired"],
         "preBackup": str(swapper.root) if swapper.root else None,
-        "figuresRestored": sum(len(v) for v in needed.values()) - content_files,
+        "figuresRestored": sum(len(v) for v in needed.values())
+        - content_files
+        - material_files,
         **({"contentFilesRestored": content_files} if contents else {}),
+        **({"materialFilesRestored": material_files} if materials else {}),
         "warnings": warnings,
     }
 
@@ -2759,6 +2817,7 @@ def _swap_in(
     assets: bool,
     workspaces: list[str],
     contents: dict[str, dict[str, str]],
+    materials: dict[str, dict[str, str]],
 ) -> None:
     plan: list[tuple[Path, Path, Path]] = []  # (staged, destination, guard root)
     dirs: dict[Path, tuple[Path, Path]] = {}  # destination dir -> (staged, root)
@@ -2780,7 +2839,12 @@ def _swap_in(
             base = _project_dir(parts[1])
             groot = _state_root(base, base)
             rel = "/".join(parts[2:])
-            if rel in ("image-index.json", "asset-index.json", backup_content.INDEX):
+            if rel in (
+                "image-index.json",
+                "asset-index.json",
+                backup_content.INDEX,
+                backup_material.INDEX,
+            ):
                 continue
             if parts[2] == "revisions":
                 dirs[base / "revisions"] = (
@@ -2857,7 +2921,7 @@ def _swap_in(
         if not any(a.startswith(f"workspaces/{name}/doc-assets/") for a in have):
             stale.append((base / "doc-assets", groot))
 
-    stale += backup_content.stale(contents)
+    stale += backup_content.stale(contents) + backup_material.stale(materials)
     for dst, groot in stale:
         _check_target(groot, dst)
     prepared = [
@@ -3020,6 +3084,33 @@ def _register_projects(
     }
 
 
+def _unset_roots(pids: list[str]) -> list[dict]:
+    """A warning for each project here whose discussions are in a folder outside
+    expnote: it is no part of a backup, and only the user knows where it is."""
+    from expnote.research.carriers import readonly_conn
+    from expnote.research.discussions import root_unset_count
+
+    found = []
+    projects = load_registry().projects
+    for pid in pids:
+        if pid not in projects:
+            continue
+        with contextlib.suppress(ResearchError, sqlite3.Error), readonly_conn(
+            pid
+        ) as conn:
+            if conn and (count := root_unset_count(conn, projects[pid])):
+                found.append(
+                    {
+                        "code": "DISCUSS_ROOT_UNSET",
+                        "message": f"{pid}: {count} document(s) belong to a "
+                        "discussions folder outside expnote, which is not in the "
+                        "backup. Copy or clone it here, then run `expnote methodology "
+                        f"root --project {pid} --set DIR --apply`",
+                    }
+                )
+    return found
+
+
 def _reachable(entry: ProjectEntry) -> bool:
     try:
         revalidate(entry)
@@ -3117,9 +3208,9 @@ def _referenced_blobs(
     client: WebDavClient, retained: list[dict], head: dict, stage: Path
 ) -> set[str]:
     """Every figure any retained snapshot references: the head manifest's
-    `blobs` plus the image, asset and content index of every retained bundle. A
-    snapshot that is malformed, missing or does not verify refuses the prune:
-    skipping it would delete figures it still needs."""
+    `blobs` plus the image, asset, content and material index of every retained
+    bundle. A snapshot that is malformed, missing or does not verify refuses the
+    prune: skipping it would delete figures it still needs."""
     referenced: set[str] = set(head.get("blobs") or {})
     for index, entry in enumerate(retained):
         _validate_snapshot(entry, "retained snapshot")
@@ -3142,7 +3233,7 @@ def _referenced_blobs(
             with tarfile.open(local, "r:gz") as tar:
                 for member in tar:
                     if not re.fullmatch(
-                        r"projects/[^/]+/(?:image|asset|content)-index\.json",
+                        r"projects/[^/]+/(?:image|asset|content|material)-index\.json",
                         member.name,
                     ):
                         continue
@@ -3199,6 +3290,7 @@ def _prune_view(keep: int, apply: bool, confirm_command: str | None, **fields) -
         "deleteSnapshots": [],
         "deleteBlobs": 0,
         "deleteBlobBytes": 0,
+        "deletePacks": 0,
         "staleTmp": [],
         "deletedSnapshots": [],
         "deletedBlobs": [],
@@ -3231,6 +3323,14 @@ def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResu
         referenced = _referenced_blobs(client, retained, remote, Path(tmp))
     present = [r["path"].rsplit("/", 1)[-1] for r in _listing(client, "snapshots")]
     delete_snaps = sorted(n for n in present if n not in keep_names)
+    packs = dict(remote.get("packs") or {})
+    _, listed = backup_packs.present(client, {})
+    drop_packs = backup_packs.unused(packs, referenced, listed)
+    pack_bytes = sum(
+        listed[n] if listed.get(n) is not None else packs.get(n, {}).get("bytes", 0)
+        for n in drop_packs
+    )
+    dead = {sha for n in drop_packs for sha in packs.get(n, {}).get("blobs", ())}
     blobs = _remote_blobs(client)
     orphans = {sha: size for sha, size in blobs.items() if sha not in referenced}
     stale = _stale_tmp(client)
@@ -3241,8 +3341,9 @@ def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResu
         retained=[e["snapshotId"] for e in retained],
         droppedRevisions=[e["revision"] for e in dropped],
         deleteSnapshots=delete_snaps,
-        deleteBlobs=len(orphans),
-        deleteBlobBytes=sum(orphans.values()),
+        deleteBlobs=len(orphans.keys() | dead),
+        deleteBlobBytes=sum(orphans.values()) + pack_bytes,
+        deletePacks=len(drop_packs),
         staleTmp=stale,
     )
     if not apply:
@@ -3251,6 +3352,8 @@ def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResu
     manifest["history"] = [
         e for e in retained if e.get("revision") != remote["revision"]
     ]
+    if packs:
+        manifest["packs"] = {n: e for n, e in packs.items() if n not in drop_packs}
     prune_token = uuid.uuid4().hex
     manifest["prunedAt"] = _iso(_now())
     manifest["prunedBy"] = config.device_id
@@ -3280,9 +3383,11 @@ def prune(*, keep: int, apply: bool, confirm_command: str | None) -> CommandResu
         and (new_etag is None or now_etag == new_etag)
     )
     if same_manifest:
+        for name in sorted(drop_packs):
+            client.delete(backup_packs.path_of(name))
         for sha in sorted(orphans):
             client.delete(_blob_path(sha))
-            deleted_blobs.append(sha)
+        deleted_blobs = sorted(orphans.keys() | dead)
     else:
         warnings.append(
             {
@@ -3411,8 +3516,9 @@ def doctor() -> CommandResult:
             "detail": f"source: {credentials.source}",
         }
     )
+    # files below `tmp`, no folder of their own: some servers delete no folder
     run = f"tmp/doctor-{uuid.uuid4().hex[:10]}"
-    etags: dict[str, str | None] = {}
+    etag: list[str] = []
 
     def options() -> str:
         client.ensure_dirs("")
@@ -3424,18 +3530,24 @@ def doctor() -> CommandResult:
         return f"{len(rows)} resource(s)"
 
     def mkcol() -> str:
-        client.ensure_dirs(run)
+        client.ensure_dirs("tmp")
         return "collections can be created"
 
     def put_etag() -> str:
-        etags["a"] = client.put(f"{run}/a", b"one")
-        if not etags["a"]:
-            raise ResearchError("DOCTOR", "PUT returned no ETag", exit_code=6)
-        return "PUT returns an ETag"
+        answered = client.put(f"{run}-a", b"one")
+        body, seen = client.get(f"{run}-a")
+        if body != b"one" or not seen:
+            raise ResearchError(
+                "DOCTOR", "a file read back has other bytes or no ETag", exit_code=6
+            )
+        etag.append(seen)
+        if answered:
+            return "PUT returns an ETag"
+        return "GET returns an ETag (PUT does not)"
 
     def if_match() -> str:
         try:
-            client.put(f"{run}/a", b"two", if_match='"expnote-not-the-etag"')
+            client.put(f"{run}-a", b"two", if_match='"expnote-not-the-etag"')
         except WebDavError as error:
             if error.status not in (409, 412):
                 raise
@@ -3444,36 +3556,48 @@ def doctor() -> CommandResult:
                 "DOCTOR", "the server ignored If-Match (it overwrote the file)",
                 exit_code=6,
             )  # fmt: skip
-        etags["a"] = client.put(f"{run}/a", b"two", if_match=etags["a"])
+        try:
+            client.put(f"{run}-a", b"two", if_match=etag[0])
+        except WebDavError as error:
+            if error.status not in (409, 412):
+                raise
+            raise ResearchError(
+                "DOCTOR", "the server refuses If-Match with the ETag it gave itself",
+                exit_code=6,
+            ) from None  # fmt: skip
         return "If-Match is enforced"
 
     def if_none_match() -> str:
         try:
-            client.put(f"{run}/a", b"three", if_none_match="*")
+            client.put(f"{run}-a", b"three", if_none_match="*")
         except WebDavError as error:
             if error.status not in (409, 412):
                 raise
             return "If-None-Match: * is enforced"
-        raise ResearchError(
-            "DOCTOR", "the server ignored If-None-Match: *", exit_code=6
+        return (
+            "If-None-Match: * is ignored. Only the very first push uses it, and it "
+            "looks again right before it writes: do not make it from two machines at "
+            "the same time"
         )
 
     def move() -> str:
-        client.put(f"{run}/b", b"b")
-        client.move(f"{run}/b", f"{run}/c", overwrite=False)
+        client.put(f"{run}-b", b"b")
+        client.move(f"{run}-b", f"{run}-c", overwrite=False)
         try:
-            client.move(f"{run}/a", f"{run}/c", overwrite=False)
+            client.move(f"{run}-a", f"{run}-c", overwrite=False)
         except WebDavError as error:
             if error.status not in (409, 412):
                 raise
-            return "MOVE with Overwrite: F is enforced"
+            if client.get(f"{run}-c")[0] == b"b":
+                return "MOVE with Overwrite: F is enforced"
         raise ResearchError(
             "DOCTOR", "MOVE overwrote an existing file despite Overwrite: F",
             exit_code=6,
         )  # fmt: skip
 
     def cleanup() -> str:
-        client.delete(run, collection=True)
+        for name in "abc":
+            client.delete(f"{run}-{name}")
         return "probe files removed"
 
     probe("options", options)

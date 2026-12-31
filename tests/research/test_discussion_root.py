@@ -641,3 +641,40 @@ def test_check_passes_with_discussion_rulings(tmp_path):
     assert after.exit_code == baseline.exit_code, after.output
     assert "DEC.SECTION_MISSING" not in after.stdout
     assert "DEC.NO_OPTIONS" not in after.stdout
+
+
+def test_a_machine_without_the_root_works_and_can_set_it(tmp_path):
+    """After a backup is restored on a new machine, only the user knows where the
+    discussions folder is: every page opens, and `root --set` binds it."""
+    from expnote.research.registry import load_registry, save_registry
+    from expnote.research.web_routes import create_research_app
+
+    _, _, external = setup_external(tmp_path)
+    command("root", "--set", str(external), "--apply")
+    topic = make_topic(external / "toy_topic")
+    command("import", str(topic), "--apply")
+    registry = load_registry()
+    registry.projects["mockid"].discussions_dir = ""
+    save_registry(registry)
+
+    client = TestClient(create_research_app(), base_url="http://127.0.0.1:8812")
+    base = "/api/research/projects/mockid"
+    for page in ("home", "plans", "todos", "check", "doctor", "methodology"):
+        answer = client.get(f"{base}/{page}")
+        assert answer.status_code == 200, (page, answer.text)
+    findings = client.get(f"{base}/check").json()["data"]["findings"]
+    (unset,) = [f for f in findings if f["code"] == "DISCUSS_ROOT_UNSET"]
+    assert "3 document(s)" in unset["message"] and "root --project" in unset["message"]
+    assert command("read")["data"]["items"][0]["body"] == "is this right?"
+
+    # What was exported to the default place meanwhile does not stand in the way.
+    command("export-store", "--apply")
+    before = snapshot(topic)
+    dry = command("root", "--set", str(external), code=4)["data"]
+    assert dry["moves"] == []
+    command("root", "--set", str(external), "--apply")
+    assert snapshot(topic) == before
+    findings = client.get(f"{base}/check").json()["data"]["findings"]
+    assert "DISCUSS_ROOT_UNSET" not in {f["code"] for f in findings}
+    write(topic / "reports/03_more.md", "# More\n\n" + AUTHOR + "\n## 1 B\n\nB.\n")
+    command("publish", "--new-version", "reports/03_more.md", "--apply")

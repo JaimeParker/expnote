@@ -178,6 +178,8 @@
 | `STORE_RESTORE_PARTIAL` | `restore-store` 只携带了旧表 |
 | `UNMARKED_CHANGES_IGNORED` | `doc import-comments` 跳过了没有 `by user:` 标记的文本 |
 | `REVISION_UNUSABLE` | `doc write-revisions` 输出中的一条 |
+| `DISCUSS_ROOT_UNSET` | 有文档属于 expnote 之外的讨论文件夹，而本机没有设置它：`expnote methodology root --project ID --set DIR --apply` |
+| `BACKUP_PACK_LOST` | 备份远端少了若干个图和文档的包；push 会重发本机仍有的内容 |
 | `DISCUSS_EXTERNAL_EDIT` | 文档的文件与 expnote 上次写出的内容不同 |
 | `ROUND_MODE_SWITCHED` | 一次 `publish` 把打开的终端轮次切换成了文档轮次 |
 | `EMPTY_USER_COMMENT` | 一个 `by user:` 标记后面没有文本 |
@@ -245,6 +247,7 @@
 | `BACKUP_CONFIG_INVALID` | URL 不合法、URL 含凭据、未同意却使用明文 `http://` | `2` |
 | `CONFIG_INVALID` | `backup.toml` 或 `backup-state.json` 损坏或含密钥字段（绝不改写） | `6` |
 | `WEBDAV_AUTH_FAILED`、`WEBDAV_UNREACHABLE`、`WEBDAV_TLS_ERROR`、`WEBDAV_HTTP_ERROR`、`WEBDAV_NOT_FOUND` | 服务器拒绝、连不上、TLS 校验失败或返回异常（密码已脱敏） | `6` |
+| `WEBDAV_BUSY` | 服务器繁忙或限制调用次数（重试后仍是 HTTP 429 或 503）；等一会儿再运行 | `6` |
 | `WEBDAV_REDIRECT_REFUSED`、`WEBDAV_XML_REFUSED`、`WEBDAV_XML_UNSAFE`、`WEBDAV_RESPONSE_TOO_LARGE` | 重定向（从不跟随）、响应不是合法 XML、响应含 DTD/实体/记法（任何编码）、响应过大 | `6` |
 | `BACKUP_REMOTE_UNSUPPORTED` | 服务器不返回 ETag（见 `backup doctor`） | `6` |
 | `SYNC_REMOTE_CHANGED` | 本机上次同步后另一台机器发布过，或条件写入竞争失败 | `5` |

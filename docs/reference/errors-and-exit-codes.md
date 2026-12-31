@@ -180,6 +180,8 @@ Warnings in this area never undo a committed act:
 | `STORE_RESTORE_PARTIAL` | `restore-store` carried the old tables only |
 | `UNMARKED_CHANGES_IGNORED` | `doc import-comments` skipped text without a `by user:` marker |
 | `REVISION_UNUSABLE` | an entry in `doc write-revisions` output |
+| `DISCUSS_ROOT_UNSET` | documents belong to a discussions folder outside expnote that is not set on this machine: `expnote methodology root --project ID --set DIR --apply` |
+| `BACKUP_PACK_LOST` | packs of figures and documents are gone from the backup remote; the push sends again what this machine has |
 | `DISCUSS_EXTERNAL_EDIT` | a document's file differs from what expnote last wrote |
 | `ROUND_MODE_SWITCHED` | a `publish` switched an open terminal round to documents |
 | `EMPTY_USER_COMMENT` | a `by user:` marker carried no text |
@@ -249,6 +251,7 @@ reports the methodology codes in a separate `data.newCodes` block, totalled in
 | `BACKUP_CONFIG_INVALID` | a bad URL, credentials in the URL, plain `http://` without the opt-in | `2` |
 | `CONFIG_INVALID` | `backup.toml` or `backup-state.json` is corrupt or holds a secret key (never rewritten) | `6` |
 | `WEBDAV_AUTH_FAILED`, `WEBDAV_UNREACHABLE`, `WEBDAV_TLS_ERROR`, `WEBDAV_HTTP_ERROR`, `WEBDAV_NOT_FOUND` | the server refused, could not be reached, failed TLS verification or answered unexpectedly (passwords are redacted) | `6` |
+| `WEBDAV_BUSY` | the server is busy or limits how often it may be called (HTTP 429 or 503, also after retries); wait and run the command again | `6` |
 | `WEBDAV_REDIRECT_REFUSED`, `WEBDAV_XML_REFUSED`, `WEBDAV_XML_UNSAFE`, `WEBDAV_RESPONSE_TOO_LARGE` | a redirect (never followed), a response that is not valid XML, a DTD/entity/notation in a response (any encoding), an oversized response | `6` |
 | `BACKUP_REMOTE_UNSUPPORTED` | the server returns no ETag (see `backup doctor`) | `6` |
 | `SYNC_REMOTE_CHANGED` | another machine published since this one last synced, or a conditional write lost the race | `5` |

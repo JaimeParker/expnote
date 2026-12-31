@@ -998,6 +998,22 @@ is read from `EXPNOTE_WEBDAV_PASSWORD`, then `~/.netrc`, then the optional
 `backup.toml` holds the URL, user name, prefix, `device_id` and timeout; a
 corrupt file is `CONFIG_INVALID`, never an empty configuration.
 
+For Nutstore (坚果云), make an app password in its account settings (*Security
+options*, *Third-party apps*), create a folder there and use its name as the prefix.
+Put the account and the app password in `~/.netrc` (mode `0600`), so that no command
+line shows them:
+
+```text
+machine dav.jianguoyun.com
+login ACCOUNT
+password APP-PASSWORD
+```
+
+```bash
+expnote backup remote set https://dav.jianguoyun.com/dav/ --prefix expnote --timeout 300
+expnote backup doctor
+```
+
 `--apply` of `push`, `pull` and `prune` is the user's act: it runs only in an
 interactive terminal with the word (`push`, `pull`, `prune`) typed back, else
 `USER_ONLY` (exit `5`). Agents run the dry runs and the read-only commands.
@@ -1007,14 +1023,29 @@ A snapshot is a strict whitelist: per project `annotations.sqlite`,
 taken under the write locks, integrity-checked, rollback journal), `events.jsonl`,
 `profile.md`, `revisions/*.md`, an `image-index.json` and an `asset-index.json`; per linked workspace
 `expnote.sqlite`, the sidecar `annotations.sqlite`, `config.toml` and
-`doc-assets/**`; and a portable `projects-manifest.json` (no host path),
+`doc-assets/**`; the documents a project keeps in its state folder (`ops/`,
+`templates/` with `template-sources.toml`, `proposals/`, `protocols/`, `evidence/`,
+`results/`, `discussions/` and the folders its profile names), listed in a
+`material-index.json`; and a portable `projects-manifest.json` (no host path),
 `document-capabilities.toml` and the research-wide `events.jsonl`. Figures
-(`images/`) and page attachments (`revisions/assets/`) are stored once per SHA-256 as
-`blobs/<xx>/<sha>` and shared by every revision; `--no-assets` leaves them out, and a
-`pull` keeps the attachments this machine has when the snapshot lacks them. Never included: derived indexes,
-`*.bak`, `*.pre-*.sqlite`, journals, `migration/`, `ops/`, `backups/`, `spill/`,
+(`images/`), page attachments (`revisions/assets/`) and these documents are stored once
+per SHA-256 and shared by every revision; `--no-assets` leaves
+them out, and a `pull` keeps the attachments and documents this machine has when the
+snapshot lacks them. Anything else in a state folder is named in a
+`STATE_NOT_INCLUDED` warning. Nothing is encrypted: whoever runs the server can read
+it. Never included: derived indexes,
+`*.bak`, `*.pre-*.sqlite`, journals, `migration/`, `backups/`, `spill/`, `template-backups/`,
 `-wal`/`-shm`, locks, `web-servers.json`, caches, `backup-state.json`,
 `backup.toml`, `external-roots.json`, `run-media.json` and `projects.toml`.
+
+Those files travel in packs of about 32 MB (`packs/<sha>.tar.gz`), because many
+services limit how often they may be called (Nutstore: 600 requests per 30 minutes on
+a free account). `manifest.json` lists what each pack holds, so a push asks for one
+listing and sends only what is new, and a push that broke off does not send its
+finished packs again. A pack stays until no kept snapshot needs any file in it, so
+`prune` may keep a file that nothing uses any more. A remote written before packs has
+one file per content below `blobs/`; it is still read. When the server says it is
+called too often, the command stops with `WEBDAV_BUSY`: wait, then run it again.
 
 `pull` refuses before it changes anything when: a web server (detached, or any
 foreground `expnote web`, which holds a shared lock on `<data home>/.expnote-web.lock`)
@@ -1037,7 +1068,9 @@ is restored in the data home, listed under `rebindRequired` with the
 when it is already registered) command, and its figures wait under
 `images-restored/`. A detached project's files travel with the figures, and it is
 registered automatically (`CONTENT_MISSING` when the snapshot was made with
-`--no-assets`). `backup-state.json` in the data home records the last synced
+`--no-assets`). A discussions folder outside expnote (`methodology root`) is not in
+the backup: pages work without it, and a `DISCUSS_ROOT_UNSET` warning gives the
+command that sets it. `backup-state.json` in the data home records the last synced
 revision and fingerprint; it is never part of a backup.
 
 (en-cli-layer-6)=

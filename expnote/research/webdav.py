@@ -51,6 +51,7 @@ DEFAULT_TIMEOUT = 30
 MAX_XML_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_BLOB_BYTES = 256 * 1024 * 1024
+MAX_PACK_BYTES = MAX_BLOB_BYTES + 32 * 1024 * 1024
 MAX_BUNDLE_BYTES = 1024 * 1024 * 1024
 MAX_GET_BYTES = 64 * 1024 * 1024
 TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -719,9 +720,20 @@ class WebDavClient:
                 remediation=f"set {ENV_PASSWORD}, a ~/.netrc entry or the keyring "
                 "entry for this user, and check `expnote backup remote show`",
             )
-        if status == 404:
+        # 409 to a read: a folder on the way to the file does not exist yet
+        if status == 404 or (status == 409 and method in ("GET", "PROPFIND")):
             raise self._fail(
                 "WEBDAV_NOT_FOUND", f"{method}: not found (HTTP 404)", status=404
+            )
+        if status in (429, 503):
+            raise self._fail(
+                "WEBDAV_BUSY",
+                f"{method}: the server is busy or limits how often it may be called "
+                f"(HTTP {status})",
+                status=status,
+                retryable=True,
+                remediation="wait (some services count requests per 30 minutes), then "
+                "run the command again; packs already sent are not sent again",
             )
         if status in (409, 412):
             raise self._fail(
@@ -815,7 +827,7 @@ class WebDavClient:
 
     def head(self, path: str) -> dict | None:
         response = self.request("HEAD", path)
-        if response.status == 404:
+        if response.status in (404, 409):
             return None
         self._check(response, "HEAD", (200,))
         length = response.headers.get("content-length")

@@ -246,15 +246,17 @@ def test_an_older_expnote_refuses_a_remote_with_content(
         _, client = backup.connect()
         return backup.fetch_manifest(client)[0]["schemaVersion"]
 
-    assert apply_cmd("push")["_exit"] == 0
+    assert apply_cmd("push", "--no-assets")["_exit"] == 0
     assert version() == 1  # nothing in it that an older one would not know
     _apply(world)
+    assert apply_cmd("push", "--no-assets")["_exit"] == 0
+    assert version() == 2  # a content root
     assert apply_cmd("push")["_exit"] == 0
-    assert version() == 2
+    assert version() == 3  # the documents of the state folder
     _apply(world, "--undo")
-    assert apply_cmd("push")["_exit"] == 0
-    assert version() == 2  # an earlier snapshot still has content
-    monkeypatch.setattr(backup, "CONTENT_SCHEMA", 1)
+    assert apply_cmd("push", "--no-assets")["_exit"] == 0
+    assert version() == 3  # an earlier snapshot still has them
+    monkeypatch.setattr(backup, "MATERIAL_SCHEMA", 2)
     refused = apply_cmd("prune", "--keep", "1")
     assert refused["error"]["code"] == "BACKUP_SCHEMA_TOO_NEW", refused
 

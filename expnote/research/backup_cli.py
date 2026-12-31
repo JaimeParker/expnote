@@ -248,7 +248,7 @@ def _render_push(data: dict) -> str:
         f"files       {data['files']} ({data['stagedBytes']} bytes)",
         f"figures     {blobs['referenced']} referenced, {blobs['alreadyRemote']} "
         f"already on the remote, {blobs['toUpload']} to upload "
-        f"({blobs['bytesToUpload']} bytes)",
+        f"({blobs['bytesToUpload']} bytes, in {blobs['packs']} pack(s))",
         f"remote      revision "
         f"{data['remote']['revision'] if data['remote'] else 'none'}; "
         f"last synced here {data['local']['lastSyncedRevision']}",
@@ -348,7 +348,8 @@ def _render_prune(data: dict) -> str:
         f"{', '.join(data.get('retained') or []) or 'none (the remote is empty)'}",
         f"delete snapshots  {', '.join(data.get('deleteSnapshots') or []) or 'none'}",
         f"delete figures    {data.get('deleteBlobs', 0)} unreferenced "
-        f"({data.get('deleteBlobBytes', 0)} bytes)",
+        f"({data.get('deleteBlobBytes', 0)} bytes, "
+        f"{data.get('deletePacks', 0)} pack(s))",
     ]
     lines += _dry_run_tail(data)
     if data.get("applied"):

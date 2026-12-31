@@ -846,6 +846,21 @@ Runs DOC，以及 `INDEX.md`。`--include-evidence` 加入 EV 笔记；
 `backup remote show` 只说明来源（`env`、`netrc`、`keyring`、`none`）。`backup.toml`
 只含 URL、用户名、前缀、`device_id` 和超时；文件损坏是 `CONFIG_INVALID`，绝不当作空配置。
 
+使用坚果云时，先在网页的“账户信息 → 安全选项 → 第三方应用管理”里生成一个应用密码，
+再建一个文件夹，用它的名字作前缀。账号和应用密码写在 `~/.netrc`（权限 `0600`）里，
+这样它们不会出现在任何命令行中：
+
+```text
+machine dav.jianguoyun.com
+login 账号
+password 应用密码
+```
+
+```bash
+expnote backup remote set https://dav.jianguoyun.com/dav/ --prefix expnote --timeout 300
+expnote backup doctor
+```
+
 `push`、`pull`、`prune` 的 `--apply` 是用户的动作：只在交互终端里、并把对应词
 （`push`、`pull`、`prune`）输回去才会执行，否则 `USER_ONLY`（退出码 `5`）。agent
 只运行预演和只读命令。
@@ -854,13 +869,23 @@ Runs DOC，以及 `INDEX.md`。`--include-evidence` 加入 EV 笔记；
 `todos.sqlite`（均为写锁下取得的一致 `Connection.backup()` 副本，已做完整性检查，
 回滚日志模式）、`events.jsonl`、`profile.md`、`revisions/*.md`、`image-index.json` 和 `asset-index.json`；
 每个关联工作区的 `expnote.sqlite`、旁路 `annotations.sqlite`、`config.toml` 与
-`doc-assets/**`；以及可移植的 `projects-manifest.json`（不含主机路径）、
-`document-capabilities.toml` 和全局 `events.jsonl`。图（`images/`）和页面附件（`revisions/assets/`）按 SHA-256 只存一份
-`blobs/<xx>/<sha>`，所有修订共用；`--no-assets` 则不含它们，而 `pull` 会保留本机已有、
-快照里没有的附件。绝不包含：派生索引、`*.bak`、
-`*.pre-*.sqlite`、journal、`migration/`、`ops/`、`backups/`、`spill/`、`-wal`/`-shm`、
+`doc-assets/**`；项目放在状态目录里的文档（`ops/`、`templates/` 及
+`template-sources.toml`、`proposals/`、`protocols/`、`evidence/`、`results/`、
+`discussions/`，以及 profile 指定的文件夹），列在 `material-index.json` 中；以及可移植的 `projects-manifest.json`（不含主机路径）、
+`document-capabilities.toml` 和全局 `events.jsonl`。图（`images/`）、页面附件（`revisions/assets/`）和这些文档按 SHA-256 只存一份，
+所有修订共用；`--no-assets` 则不含它们，而 `pull` 会保留本机已有、
+快照里没有的附件和文档。状态目录里的其他内容会在 `STATE_NOT_INCLUDED` 警告中列出。
+备份不加密：管理服务器的人可以读到内容。绝不包含：派生索引、`*.bak`、
+`*.pre-*.sqlite`、journal、`migration/`、`backups/`、`spill/`、`template-backups/`、`-wal`/`-shm`、
 锁、`web-servers.json`、缓存、`backup-state.json`、`backup.toml`、
 `external-roots.json`、`run-media.json` 与 `projects.toml`。
+
+这些文件装在约 32 MB 一个的包里传输（`packs/<sha>.tar.gz`），因为不少服务限制调用次数
+（坚果云免费账号每 30 分钟 600 次请求）。`manifest.json` 记录每个包里有什么，所以一次 push
+只需列一次目录，并且只发送新内容；中途断开的 push 不会重发已传完的包。只要还有保留的快照
+用到包里的任何一个文件，整个包就会留下，因此 `prune` 之后可能仍留有已无人使用的文件。
+打包功能出现之前写成的远端，在 `blobs/` 下每个内容一个文件，仍然可以读取。服务器表示调用过于频繁时，
+命令以 `WEBDAV_BUSY` 停止：等一会儿再运行即可。
 
 `pull` 在改动任何东西之前会拒绝：有 Web 服务器（后台，或任何前台 `expnote web`，
 它持有 `<data home>/.expnote-web.lock` 的共享锁）、写入者持锁或持有写事务
@@ -877,7 +902,8 @@ push 的改动（`SYNC_LOCAL_DIRTY`，可用 `--force`）、恢复目标本身�
 并列在 `rebindRequired` 中，附上 `expnote project register ...`（若已登记则是
 `expnote project rebind ID --vault-root PATH`）命令，其图暂存在 `images-restored/`。
 已脱离 vault 的项目，其文件与图一起备份，并会自动登记（快照用 `--no-assets` 生成时给出
-`CONTENT_MISSING`）。
+`CONTENT_MISSING`）。放在 expnote 之外的讨论文件夹（`methodology root`）不在备份里：
+没有它页面照常可用，`DISCUSS_ROOT_UNSET` 警告会给出设置它的命令。
 数据目录里的 `backup-state.json` 记录最后同步的修订与指纹，从不进入备份。
 
 (zh-cli-layer-6)=

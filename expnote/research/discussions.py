@@ -1675,6 +1675,16 @@ EXTERNAL_EDIT_MESSAGE = (
 )
 
 
+def root_unset_count(conn, entry):
+    """How many documents name an external discussions root that this machine has not
+    set (a restored backup or a copied data home), 0 when nothing is missing."""
+    if entry.discussions_dir:
+        return 0
+    return conn.execute(
+        "SELECT COUNT(*) FROM discussion_docs WHERE file_key LIKE '@discuss/%'"
+    ).fetchone()[0]
+
+
 def disk_state(context, doc):
     """How the file at a document's path relates to what `doc export` wrote.
 
@@ -1683,6 +1693,8 @@ def disk_state(context, doc):
     was there before the document was published); the next export is refused
     with EXPORT_DIVERGED unless forced.
     """
+    if doc["file_key"].startswith("@discuss/") and not context.resolved.discussions_dir:
+        return "absent", ""  # `health` names the root that is not set
     path = file_path(context.resolved, doc["file_key"])
     if not path.is_file():
         return "absent", ""
@@ -1782,7 +1794,22 @@ def health(context):
                     "--apply)",
                 )
             )
-        tracked = {file_path(context.resolved, d["file_key"]).resolve() for d in docs}
+        unset = root_unset_count(store.conn, context.entry)
+        if unset:
+            findings.append(
+                (
+                    "DISCUSS_ROOT_UNSET",
+                    context.entry.id,
+                    f"{unset} document(s) belong to a discussions folder outside "
+                    "expnote that is not set on this machine: `expnote methodology "
+                    f"root --project {context.entry.id} --set DIR --apply`",
+                )
+            )
+        tracked = {
+            file_path(context.resolved, d["file_key"]).resolve()
+            for d in docs
+            if not (unset and d["file_key"].startswith("@discuss/"))
+        }
         # An external root is usually a repository with other material: only
         # Markdown inside tracked topic folders is checked there.
         topic_dirs = [
@@ -6340,6 +6367,9 @@ def discussions_root_plan(context, store, new_root):
     new_resolved = dataclasses.replace(resolved, entry=entry)
     destination = document_dir(new_resolved, context.profile, "discuss")
     moves = []
+    # The documents are in an external root that this machine has not set: what expnote
+    # exported to the default place meanwhile is a copy, and the root has its own.
+    unset = root_unset_count(store.conn, resolved.entry)
     if destination.resolve() != current.resolve():
         for topic in store.rows("discussion_topics"):
             src = current / topic["folder_rel"]
@@ -6351,7 +6381,7 @@ def discussions_root_plan(context, store, new_root):
                         destination=str(destination / topic["folder_rel"]),
                     )
                 )
-        for extra in ("_expnote",):
+        for extra in () if unset else ("_expnote",):
             src = current / extra
             if src.exists():
                 moves.append(
@@ -6366,13 +6396,14 @@ def discussions_root_plan(context, store, new_root):
         new_dir = annotations_export_path(new_context)
         # The export directory, and the single file of earlier versions when
         # it has not been replaced yet.
-        for old_export, new_export in (
+        exports = (
             (old_dir, new_dir),
             (
                 annotation_export.legacy_export_path(old_dir),
                 annotation_export.legacy_export_path(new_dir),
             ),
-        ):
+        )
+        for old_export, new_export in () if unset else exports:
             if not old_export.exists() or old_export == new_export:
                 continue
             # After the folder moves, never before them: moving the export
@@ -6457,6 +6488,11 @@ def apply_discussions_root(context, store, plan):
                 # Overview docs keep their vault paths; a discussions root
                 # move never re-keys them.
                 continue
+            if (
+                doc["file_key"].startswith("@discuss/")
+                and not context.resolved.discussions_dir
+            ):
+                continue  # already in the root that is being set
             old_path = file_path(context.resolved, doc["file_key"])
             new_path = None
             for move in plan["moves"]:
